@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ACD-MMKTv3 Evidence &amp; Inference Explorer (Fold 0)</title>
+  <link rel="stylesheet" href="/static/vendor/katex/katex.min.css" />
+  <link rel="stylesheet" href="/static/css/styles.css" />
+  <script defer src="/static/vendor/katex/katex.min.js"></script>
+  <script defer src="/static/vendor/katex/contrib/auto-render.min.js"></script>
+</head>
+<body>
+  <!-- Top Academic Navigation Header -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <button id="btn-toggle-sidebar" class="icon-btn" title="Toggle Student Sidebar" aria-label="Toggle Sidebar">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="3" y="3" width="18" height="18" rx="2"></rect>
+          <line x1="9" y1="3" x2="9" y2="21"></line>
+        </svg>
+      </button>
+      <div class="brand">
+        <span class="brand-badge">Fold 0</span>
+        <div>
+          <h1 class="brand-title">ACD-MMKTv3 Evidence &amp; Inference Explorer</h1>
+          <p class="brand-subtitle">Psychometric Multimodal Attribution vs. pyKT Baselines (DKT · DKVMN · SAKT)</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="topbar-center">
+      <div class="dataset-switcher" role="tablist" aria-label="Select Benchmark Dataset">
+        <button id="tab-eedi" class="ds-tab active" data-dataset="eedi" role="tab" aria-selected="true">
+          <span class="ds-name">Eedi Task 3 &amp; 4</span>
+          <span class="ds-meta" id="meta-eedi">1,230 students · EN</span>
+        </button>
+        <button id="tab-xes3g5m" class="ds-tab" data-dataset="xes3g5m" role="tab" aria-selected="false">
+          <span class="ds-name">XES3G5M</span>
+          <span class="ds-meta" id="meta-xes3g5m">3,613 students · ZH → EN</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <div class="ollama-pill" id="ollama-status-pill" title="Local Ollama Chinese-to-English translator status">
+        <span class="status-dot"></span>
+        <span id="ollama-status-text">Checking translator...</span>
+      </div>
+      <button id="btn-open-overview" class="secondary-btn">
+        Fold-0 Benchmark &amp; Strata
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Two-Column Workbench -->
+  <div class="app-shell">
+    <!-- Left Collapsible Sidebar: Curated Case & Student Explorer -->
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-header">
+        <h2>Test Student Explorer</h2>
+        <span id="student-count-badge" class="count-pill">—</span>
+      </div>
+
+      <div class="sidebar-controls">
+        <div class="search-box">
+          <input
+            id="student-search-input"
+            type="text"
+            placeholder="Search UID or Question (e.g. Q_331)..."
+            autocomplete="off"
+          />
+          <button id="btn-clear-search" class="clear-btn hidden" title="Clear search">&times;</button>
+        </div>
+
+        <div class="control-row">
+          <label class="field-label" for="preset-select">Research Case Preset</label>
+          <select id="preset-select">
+            <option value="acd_beats_all">ACD Beats All 3 Baselines</option>
+            <option value="visual_rich">Visual Diagram Rich (Scaffold/Overload)</option>
+            <option value="remedial">Remedial Wins (After Error)</option>
+            <option value="cold_start">Cold-Start Rare Items (Nq ≤ 10)</option>
+            <option value="misconceptions" id="opt-preset-misconceptions">Misconception Traps (Eedi)</option>
+            <option value="long_seq">Long Trajectories (T ≥ 200)</option>
+            <option value="all">All Test Students</option>
+          </select>
+        </div>
+
+        <div class="control-grid">
+          <div id="split-filter-group">
+            <label class="field-label" for="split-select">Test Split</label>
+            <select id="split-select">
+              <option value="all">All (Unified)</option>
+              <option value="public">Public</option>
+              <option value="private">Private</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="sort-select">Sort By</label>
+            <select id="sort-select">
+              <option value="acd_only_wins">Most ACD-Only Wins</option>
+              <option value="auc_gain">Largest ΔAUC vs DKT</option>
+              <option value="acd_wins_visual">Most Visual Wins</option>
+              <option value="seq_len">Longest Trajectory</option>
+              <option value="uid">Student UID</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div id="student-list" class="student-list">
+        <div class="loading-state">Loading students...</div>
+      </div>
+
+      <div class="sidebar-footer">
+        <button id="btn-prev-page" class="mini-btn" disabled>Prev</button>
+        <span id="page-indicator" class="mono muted">0 / 0</span>
+        <button id="btn-next-page" class="mini-btn" disabled>Next</button>
+      </div>
+    </aside>
+
+    <!-- Main Analytical Canvas -->
+    <main class="workspace">
+      <!-- Top Panel: Student Trajectory & Baseline Comparison -->
+      <section class="card trajectory-card">
+        <div class="card-header trajectory-header">
+          <div class="student-title-group">
+            <div class="student-id-line">
+              <h2 id="active-student-title">Select a Student</h2>
+              <span id="active-student-split" class="tag tag-neutral hidden"></span>
+              <span id="active-student-length" class="tag tag-neutral"></span>
+              <span id="active-student-faith" class="tag tag-emerald hidden" title="Live forward probs match saved Fold-0 test_predictions.npy"></span>
+            </div>
+            <div id="student-kpi-strip" class="kpi-strip"></div>
+          </div>
+
+          <div class="trajectory-actions">
+            <div class="step-nav-group">
+              <button id="btn-prev-win" class="mini-btn" title="Previous step where ACD beats all baselines (Shortcut: J)">◀ Win (J)</button>
+              <button id="btn-prev-step" class="mini-btn" title="Previous step (Shortcut: Left Arrow)">←</button>
+              <span id="step-counter-badge" class="step-badge mono">Step — / —</span>
+              <button id="btn-next-step" class="mini-btn" title="Next step (Shortcut: Right Arrow)">→</button>
+              <button id="btn-next-win" class="mini-btn" title="Next step where ACD beats all baselines (Shortcut: K)">Win (K) ▶</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Model Legend + Step Filters + Window Range -->
+        <div class="trajectory-toolbar">
+          <div class="model-toggles" id="model-legend-toggles">
+            <label class="legend-chip"><input type="checkbox" data-model="acd_mmkt_v3" checked /><span class="swatch" style="background:#2563EB"></span>ACD-MMKTv3</label>
+            <label class="legend-chip"><input type="checkbox" data-model="dkt" checked /><span class="swatch swatch-dashed" style="background:#D97706"></span>DKT</label>
+            <label class="legend-chip"><input type="checkbox" data-model="dkvmn" checked /><span class="swatch" style="background:#0D9488"></span>DKVMN</label>
+            <label class="legend-chip"><input type="checkbox" data-model="sakt" checked /><span class="swatch" style="background:#9333EA"></span>SAKT</label>
+          </div>
+
+          <div class="step-filter-pills" id="step-filter-pills">
+            <button class="pill-btn active" data-filter="all">All Steps</button>
+            <button class="pill-btn" data-filter="acd_beats">ACD Beats Baselines</button>
+            <button class="pill-btn" data-filter="visual">Visual Diagrams</button>
+            <button class="pill-btn" data-filter="after_error">After Error</button>
+            <button class="pill-btn" data-filter="same_kc">Same KC as Selected</button>
+          </div>
+
+          <div class="window-zoom-group">
+            <span class="field-label-inline">View Range:</span>
+            <select id="traj-window-select"></select>
+          </div>
+        </div>
+
+        <!-- Track 1: Multi-Model Prediction Trajectory -->
+        <div class="chart-track-wrap">
+          <div class="track-label-row">
+            <span class="track-title">Track 1 · Predicted Probability Trajectory $\hat{p}_t$ vs. Ground Truth $r_t$</span>
+            <span class="track-hint">Click any step to inspect question &amp; 4-tier evidence · Shaded green = ACD beats all 3 baselines</span>
+          </div>
+          <div id="traj-prob-chart" class="svg-host"></div>
+        </div>
+
+        <!-- Track 2: Synced Psychometric Latent Dynamics -->
+        <div class="chart-track-wrap">
+          <div class="track-label-row">
+            <span class="track-title">Track 2 · ACD-MMKTv3 Latent Ability $\theta_{u,t}$ vs. Item Difficulty $\tilde{\mu}_{q,t}$ (Logit Scale)</span>
+            <span class="track-hint"><span class="legend-inline-dot" style="background:#2563EB"></span>$\theta_{u,t}$ &nbsp; <span class="legend-inline-dot" style="background:#DC2626"></span>$\tilde{\mu}_{q,t}$ &nbsp; Green/Red fill = $\Delta_{\text{gap}} = \theta_{u,t} - \tilde{\mu}_{q,t}$</span>
+          </div>
+          <div id="traj-psych-chart" class="svg-host"></div>
+        </div>
+
+        <!-- Clickable Sequence Step Ribbon -->
+        <div id="sequence-ribbon" class="sequence-ribbon" aria-label="Question sequence ribbon"></div>
+      </section>
+
+      <!-- Bottom Split Deep-Dive on Selected Step t -->
+      <div class="deep-dive-grid">
+        <!-- Left Column: Complete Question, Solution, KC & Model Predictions -->
+        <section class="card question-card" id="question-panel">
+          <div class="loading-state">Select a step on the trajectory to inspect question details.</div>
+        </section>
+
+        <!-- Right Column: ACD-MMKTv3 4-Tier Visual Evidence Suite -->
+        <section class="card evidence-card" id="evidence-panel">
+          <div class="loading-state">Select a step on the trajectory to inspect 4-tier evidence $\mathcal{E}_t$.</div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- Shared Trajectory Hover Tooltip -->
+  <div id="chart-tooltip" class="chart-tooltip hidden"></div>
+
+  <!-- Dataset Fold-0 Benchmark & Stratification Overview Modal -->
+  <div id="overview-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="overview-modal-title">
+    <div class="modal-dialog modal-xl">
+      <div class="modal-header">
+        <div>
+          <h2 id="overview-modal-title">Dataset Fold-0 Benchmark &amp; Psychometric Validation</h2>
+          <p id="overview-modal-subtitle" class="muted"></p>
+        </div>
+        <button id="btn-close-overview" class="icon-btn" aria-label="Close modal">&times;</button>
+      </div>
+      <div id="overview-modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Image Zoom Lightbox Modal -->
+  <div id="lightbox-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <h3 id="lightbox-title">Question Diagram</h3>
+        <button id="btn-close-lightbox" class="icon-btn" aria-label="Close image">&times;</button>
+      </div>
+      <div class="modal-body lightbox-body">
+        <img id="lightbox-img" src="" alt="Zoomed diagram" />
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/js/api.js"></script>
+  <script src="/static/js/charts_trajectory.js"></script>
+  <script src="/static/js/question_panel.js"></script>
+  <script src="/static/js/charts_evidence.js"></script>
+  <script src="/static/js/app.js"></script>
+</body>
+</html>

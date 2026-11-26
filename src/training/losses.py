@@ -698,9 +698,10 @@ class ACDMMKTv3Loss(nn.Module):
     Multi-Task Loss Objective for ACD-MMKTv3.
     Combines:
     1. Primary pyKT sequential prediction BCE loss (L_BCE) on active interactions (loss_mask).
-    2. Bayesian sample-size weighted difficulty calibration loss (L_D^weighted) on unique active questions (using clean modalities).
-    3. Sparsity shrinkage penalty lambda_sparse * ((Delta_mu_stem)^2 + (Delta_mu_sol)^2) on unique active questions.
-    L_ACD = L_BCE + beta_D * L_D^weighted + lambda_sparse * L_sparse.
+    2. Difficulty calibration loss (L_D) supporting unique_kelley (default), unique_uniform,
+       interaction_weighted (Bottleneck 1 Repair), and irt_target_mse.
+    3. Difficulty deviation shrinkage penalty (L2 Ridge default, or L1 Lasso).
+    4. Optional soft cosine orthogonality penalty (lambda_orth > 0 for C8).
     """
 
     def __init__(
@@ -708,18 +709,17 @@ class ACDMMKTv3Loss(nn.Module):
         beta_d: float = 0.20,
         lambda_sparse: float = 0.01,
         kappa: float = 10.0,
+        diff_weight_mode: str = "unique_kelley",
+        sparse_norm: str = "l2",
+        lambda_orth: float = 0.0,
     ):
-        """
-        Initialize ACDMMKTv3Loss.
-
-        Args:
-            beta_d: Weight for difficulty calibration loss (default: 0.20).
-            lambda_sparse: Sparsity shrinkage penalty coefficient (default: 0.01).
-            kappa: Bayesian sample size smoothing constant (default: 10.0).
-        """
         super().__init__()
         self.beta_d = beta_d
         self.lambda_sparse = lambda_sparse
+        self.kappa = kappa
+        self.diff_weight_mode = str(diff_weight_mode).lower()
+        self.sparse_norm = str(sparse_norm).lower()
+        self.lambda_orth = float(lambda_orth)
         self.bce_loss_fn = MaskedBCELoss()
         self.diff_loss_fn = BayesianWeightedDifficultyLoss(kappa=kappa)
 
@@ -731,21 +731,10 @@ class ACDMMKTv3Loss(nn.Module):
         n_q_all: torch.Tensor,
         d_q_all: torch.Tensor,
         unanchored_concept: bool = False,
+        q_seq: Optional[torch.Tensor] = None,
+        b_q_irt: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, Dict[str, float]]:
-        """
-        Compute total ACD-MMKTv3 loss and metrics.
-
-        Args:
-            model_outputs: Output dictionary from ACDMMKTv3.forward().
-            targets: Ground-truth student correctness labels [B, L].
-            loss_mask: Valid interaction mask excluding t = 0 [B, L].
-            n_q_all: Fold sample sizes array [7652].
-            d_q_all: Fold empirical CTT error rates [7652].
-            unanchored_concept: If True (Ablation 4), disables sparsity regularization.
-
-        Returns:
-            Tuple of (total_loss, metrics_dict).
-        """
+        """Compute total ACD-MMKTv3 loss and metrics."""
         logits = model_outputs["logits"]
 
         # 1. Primary Knowledge Tracing BCE loss
@@ -755,44 +744,70 @@ class ACDMMKTv3Loss(nn.Module):
         clean_props = model_outputs.get("clean_item_props")
         unique_q = model_outputs.get("unique_q")
 
-        if clean_props is not None and unique_q is not None and len(unique_q) > 0:
-            clean_tilde_mu = clean_props["tilde_mu"]
-            clean_delta_stem = clean_props["delta_mu_stem"]
-            clean_delta_sol = clean_props["delta_mu_sol"]
+        l_diff = torch.tensor(0.0, device=logits.device)
+        l_sparse = torch.tensor(0.0, device=logits.device)
+        l_orth = torch.tensor(0.0, device=logits.device)
 
+        if self.beta_d > 0.0 and self.diff_weight_mode == "interaction_weighted" and q_seq is not None:
+            # Bottleneck 1 Repair: average weighted difficulty loss across active interactions
+            # so gradient ratio L_D / L_BCE scales proportionally to omega_q = N_q / (N_q + kappa).
+            tmu_seq = model_outputs["tilde_mu"].float()
+            lm = loss_mask.bool()
+            if lm.any() and tmu_seq.requires_grad:
+                q_act = q_seq[lm].long()
+                n_act = n_q_all.to(q_act.device)[q_act].to(logits.device).float()
+                d_act = d_q_all.to(q_act.device)[q_act].to(logits.device).float()
+                omega_act = n_act / (n_act + self.kappa)
+                bce_i = F.binary_cross_entropy_with_logits(tmu_seq[lm], d_act, reduction="none")
+                p = d_act.clamp(min=1e-7, max=1.0 - 1e-7)
+                ent = -(p * torch.log(p) + (1.0 - p) * torch.log(1.0 - p))
+                l_diff = (omega_act * torch.clamp(bce_i - ent, min=0.0)).mean()
+        elif clean_props is not None and unique_q is not None and len(unique_q) > 0:
+            clean_tilde_mu = clean_props["tilde_mu"]
             if self.beta_d > 0.0 and (not torch.is_grad_enabled() or clean_tilde_mu.requires_grad):
                 n_dev = n_q_all.to(unique_q.device)
                 d_dev = d_q_all.to(unique_q.device)
                 target_n = n_dev[unique_q].to(logits.device)
                 target_d = d_dev[unique_q].to(logits.device)
-                l_diff = self.diff_loss_fn(clean_tilde_mu, target_d, target_n)
-            else:
-                l_diff = torch.tensor(0.0, device=logits.device)
+
+                if self.diff_weight_mode == "unique_uniform":
+                    bce_u = F.binary_cross_entropy_with_logits(clean_tilde_mu.float(), target_d.float(), reduction="none")
+                    p = target_d.float().clamp(min=1e-7, max=1.0 - 1e-7)
+                    ent = -(p * torch.log(p) + (1.0 - p) * torch.log(1.0 - p))
+                    l_diff = torch.clamp(bce_u - ent, min=0.0).mean()
+                elif self.diff_weight_mode == "irt_target_mse" and b_q_irt is not None:
+                    b_dev = b_q_irt.to(unique_q.device)[unique_q].to(logits.device).float()
+                    omega = target_n.float() / (target_n.float() + self.kappa)
+                    l_diff = (omega * (clean_tilde_mu.float() - b_dev).pow(2)).mean()
+                else:
+                    l_diff = self.diff_loss_fn(clean_tilde_mu, target_d, target_n)
+
+        if clean_props is not None and unique_q is not None and len(unique_q) > 0:
+            clean_delta_stem = clean_props["delta_mu_stem"]
+            clean_delta_sol = clean_props["delta_mu_sol"]
 
             if self.lambda_sparse > 0.0 and not unanchored_concept:
                 sparse_terms = []
-                if clean_delta_stem is not None and (clean_delta_stem.requires_grad or (clean_delta_stem != 0).any()):
-                    sparse_terms.append(clean_delta_stem.pow(2))
-                if clean_delta_sol is not None and (clean_delta_sol.requires_grad or (clean_delta_sol != 0).any()):
-                    sparse_terms.append(clean_delta_sol.pow(2))
-
+                for term in (clean_delta_stem, clean_delta_sol):
+                    if term is not None and (term.requires_grad or (term != 0).any()):
+                        sparse_terms.append(term.abs() if self.sparse_norm == "l1" else term.pow(2))
                 if len(sparse_terms) > 0:
                     l_sparse = sum(sparse_terms).mean()
-                else:
-                    l_sparse = torch.tensor(0.0, device=logits.device)
-            else:
-                l_sparse = torch.tensor(0.0, device=logits.device)
-        else:
-            l_diff = torch.tensor(0.0, device=logits.device)
-            l_sparse = torch.tensor(0.0, device=logits.device)
 
-        total_loss = l_bce + self.beta_d * l_diff + self.lambda_sparse * l_sparse
+            if self.lambda_orth > 0.0 and "tilde_d" in clean_props and "c_C" in clean_props:
+                td = clean_props["tilde_d"].float()
+                cc = clean_props["c_C"].float()
+                if td.requires_grad:
+                    l_orth = F.cosine_similarity(td, cc, dim=-1, eps=1e-8).pow(2).mean()
+
+        total_loss = l_bce + self.beta_d * l_diff + self.lambda_sparse * l_sparse + self.lambda_orth * l_orth
 
         metrics = {
             "loss_total": total_loss.item(),
             "loss_bce": l_bce.item(),
             "loss_diff": l_diff.item(),
             "loss_sparse": l_sparse.item(),
+            "loss_orth": l_orth.item(),
         }
         return total_loss, metrics
 

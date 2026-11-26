@@ -62,6 +62,10 @@ class ACDMMKTv3Trainer:
         beta_d: float = 0.20,
         lambda_sparse: float = 0.01,
         kappa: float = 10.0,
+        diff_weight_mode: str = "unique_kelley",
+        sparse_norm: str = "l2",
+        lambda_orth: float = 0.0,
+        b_q_irt: Optional[torch.Tensor] = None,
         logger: Optional[Any] = None,
     ):
         """
@@ -172,6 +176,7 @@ class ACDMMKTv3Trainer:
             self.lambda_sparse = lambda_sparse
 
         self.kappa = kappa
+        self.b_q_irt = b_q_irt.to(self.device) if b_q_irt is not None else None
         self.logger = logger or get_logger("acd_v3_trainer")
 
         os.makedirs(self.save_dir, exist_ok=True)
@@ -181,6 +186,9 @@ class ACDMMKTv3Trainer:
             beta_d=self.beta_d,
             lambda_sparse=self.lambda_sparse,
             kappa=self.kappa,
+            diff_weight_mode=diff_weight_mode,
+            sparse_norm=sparse_norm,
+            lambda_orth=lambda_orth,
         )
 
         # Scaler for AMP fp16 on CUDA (not needed for bf16)
@@ -284,6 +292,8 @@ class ACDMMKTv3Trainer:
                         n_q_all=self.n_q,
                         d_q_all=self.d_q,
                         unanchored_concept=self.model.unanchored_concept,
+                        q_seq=batch["q_seq"],
+                        b_q_irt=self.b_q_irt,
                     )
                     loss = loss / self.grad_accum_steps
                 loss.backward()
@@ -307,6 +317,8 @@ class ACDMMKTv3Trainer:
                         n_q_all=self.n_q,
                         d_q_all=self.d_q,
                         unanchored_concept=self.model.unanchored_concept,
+                        q_seq=batch["q_seq"],
+                        b_q_irt=self.b_q_irt,
                     )
                     loss = loss / self.grad_accum_steps
 
@@ -335,9 +347,11 @@ class ACDMMKTv3Trainer:
                     targets=targets,
                     loss_mask=loss_mask,
                     n_q_all=self.n_q,
-                    d_q_all=self.d_q,
-                    unanchored_concept=self.model.unanchored_concept,
-                )
+                        d_q_all=self.d_q,
+                        unanchored_concept=self.model.unanchored_concept,
+                        q_seq=batch["q_seq"],
+                        b_q_irt=self.b_q_irt,
+                    )
                 loss = loss / self.grad_accum_steps
                 loss.backward()
 

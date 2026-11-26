@@ -55,6 +55,26 @@ class ACDMMKTv3(nn.Module):
         use_hypergraph: bool = True,
         use_gram_schmidt: bool = True,
         post_diag_mode: str = "none",
+        # --- Extended Validation Ablation & Repair Flags (defaults = exact original model) ---
+        text_pool_mode: str = "shared_attn",
+        use_sol_img_gate: bool = True,
+        visual_align_mode: str = "text_guided",
+        use_patch_mask: bool = True,
+        gate_mode: str = "cognitive",
+        concept_graph_mode: str = "hgnn",
+        hgnn_residual: bool = True,
+        difficulty_bias: bool = False,
+        use_lltm_r_residual: bool = False,
+        visual_load_mode: str = "signed_tanh",
+        ortho_mode: str = "gram_schmidt",
+        subspace_rank: int = 16,
+        use_exercise_attn: bool = True,
+        polluted_experience_layers: int = 1,
+        use_exp_d_mod: bool = True,
+        query_decoupled: bool = False,
+        decay_mode: str = "current",
+        ability_interaction_mode: str = "hadamard",
+        discrimination_mode: str = "content_2pl",
     ):
         """
         Initialize ACDMMKTv3.
@@ -98,6 +118,11 @@ class ACDMMKTv3(nn.Module):
         self.use_hypergraph = use_hypergraph
         self.use_gram_schmidt = use_gram_schmidt
         self.post_diag_mode = str(post_diag_mode).lower()
+        self.concept_graph_mode = str(concept_graph_mode).lower()
+        self.ortho_mode = "none" if not use_gram_schmidt else str(ortho_mode).lower()
+        self.subspace_rank = int(subspace_rank)
+        self.query_decoupled = bool(query_decoupled)
+        self.discrimination_mode = str(discrimination_mode).lower()
 
         # Register Tier 1 Static Item Bank tensors as non-persistent buffers
         self.register_buffer("acd_E_txt_q", static_item_bank["acd_E_txt_q"].half(), persistent=False)
@@ -137,6 +162,18 @@ class ACDMMKTv3(nn.Module):
         else:
             self.default_mu_concept = -1.37
 
+        # Optional dynamic graph matrix override for C5 ablations (leaf_only_hgnn / pairwise_gcn)
+        if self.concept_graph_mode in ("leaf_only_hgnn", "pairwise_gcn"):
+            g_override = self._build_custom_concept_graph(
+                mode=self.concept_graph_mode,
+                num_kcs=self.num_kcs,
+                leaf_kcs=self.bank_leaf_kcs,
+                kc_mask=self.bank_kc_mask,
+            )
+            self.register_buffer("acd_hypergraph_G_override", g_override, persistent=False)
+        else:
+            self.acd_hypergraph_G_override = None
+
         # -------------------------------------------------------------
         # Subsystems Initialization
         # -------------------------------------------------------------
@@ -154,6 +191,13 @@ class ACDMMKTv3(nn.Module):
             use_gram_schmidt=use_gram_schmidt,
             unanchored_concept=unanchored_concept,
             use_multimodal=use_multimodal,
+            concept_graph_mode=self.concept_graph_mode,
+            hgnn_residual=hgnn_residual,
+            difficulty_bias=difficulty_bias,
+            use_lltm_r_residual=use_lltm_r_residual,
+            num_questions=self.num_questions,
+            visual_load_mode=visual_load_mode,
+            ortho_mode=self.ortho_mode,
         )
 
         # Subsystem 1: Text-Guided Alignment & Cognitive Gating
@@ -169,6 +213,11 @@ class ACDMMKTv3(nn.Module):
             use_solution=use_solution,
             use_multimodal=use_multimodal,
             has_solution_images=has_solution_images,
+            text_pool_mode=text_pool_mode,
+            use_sol_img_gate=use_sol_img_gate,
+            visual_align_mode=visual_align_mode,
+            use_patch_mask=use_patch_mask,
+            gate_mode=gate_mode,
         )
 
         # Subsystem 3: Dual-Stream Asymmetric Encoder & Unpolluted Monotonic Knowledge Retriever
@@ -185,7 +234,12 @@ class ACDMMKTv3(nn.Module):
             dropout=dropout,
             d_post_diag=self.d_post_diag,
             polluted_experience_attn=polluted_experience_attn,
+            polluted_experience_layers=polluted_experience_layers,
             use_multimodal=use_multimodal,
+            use_exercise_attn=use_exercise_attn,
+            use_exp_d_mod=use_exp_d_mod,
+            query_decoupled=self.query_decoupled,
+            decay_mode=decay_mode,
         )
 
         # Subsystem 4.1: Identifiable Multi-Trait Psychometric Interaction & Monotonic 2PL-IRT
@@ -195,16 +249,58 @@ class ACDMMKTv3(nn.Module):
             use_deep_irt=use_deep_irt,
             use_solution=use_solution,
             use_multimodal=use_multimodal,
+            ability_interaction_mode=ability_interaction_mode,
+            discrimination_mode=self.discrimination_mode,
+            num_questions=self.num_questions,
         )
 
         # Evaluation item representation cache
         self.cached_item_properties: Optional[Dict[str, torch.Tensor]] = None
 
+    @staticmethod
+    def _build_custom_concept_graph(
+        mode: str,
+        num_kcs: int,
+        leaf_kcs: torch.Tensor,
+        kc_mask: torch.Tensor,
+    ) -> torch.Tensor:
+        """Build leaf-only hypergraph Laplacian G or pairwise co-occurrence GCN matrix."""
+        num_q = leaf_kcs.size(0)
+        if mode == "leaf_only_hgnn":
+            H = torch.zeros((num_kcs, num_q), dtype=torch.float32)
+            for q in range(num_q):
+                valid = leaf_kcs[q][kc_mask[q]]
+                H[valid, q] = 1.0
+            d_v = H.sum(dim=1).clamp(min=1e-8)
+            d_e = H.sum(dim=0).clamp(min=1e-8)
+            d_v_inv_sqrt = d_v.pow(-0.5).unsqueeze(1)
+            G = d_v_inv_sqrt * (H / d_e.unsqueeze(0)) @ H.t() * d_v_inv_sqrt.t()
+            # Isolated nodes fallback to self-loop identity
+            zero_deg = H.sum(dim=1) == 0
+            if zero_deg.any():
+                idx = torch.where(zero_deg)[0]
+                G[idx, idx] = 1.0
+            return 0.5 * (G + G.t())
+
+        # "pairwise_gcn": Kipf & Welling D^{-1/2} (A + I) D^{-1/2} from question co-occurrence
+        A = torch.eye(num_kcs, dtype=torch.float32)
+        for q in range(num_q):
+            valid = leaf_kcs[q][kc_mask[q]].tolist()
+            for i in range(len(valid)):
+                for j in range(i + 1, len(valid)):
+                    u, v = valid[i], valid[j]
+                    A[u, v] += 1.0
+                    A[v, u] += 1.0
+        deg = A.sum(dim=1).clamp(min=1e-8)
+        d_inv_sqrt = deg.pow(-0.5)
+        return d_inv_sqrt.unsqueeze(1) * A * d_inv_sqrt.unsqueeze(0)
+
     def compute_all_kc_embeddings(self) -> torch.Tensor:
-        """Propagate hypergraph once across all 1,175 KCs."""
+        """Propagate hypergraph once across all KCs."""
+        g_mat = self.acd_hypergraph_G_override if self.acd_hypergraph_G_override is not None else self.acd_hypergraph_G
         return self.sub2.concept_encoder.compute_all_kc_embeddings(
             raw_kc_emb=self.acd_kc_init_emb if self.use_multimodal else None,
-            hypergraph_G=self.acd_hypergraph_G,
+            hypergraph_G=g_mat,
         )
 
     def _forward_items_chunk(
@@ -258,8 +354,20 @@ class ACDMMKTv3(nn.Module):
                 m_img_q=torch.zeros((M, 1), device=q_ids.device),
                 c_C=c_C,
                 mu_concept_prior=mu_concept_prior,
+                q_ids=q_ids,
             )
-            raw_a = self.sub4.fc_a(c_C).squeeze(-1).float() if self.use_deep_irt else torch.ones_like(sub2_out["tilde_mu"])
+            if not self.use_deep_irt:
+                a_q = torch.ones_like(sub2_out["tilde_mu"])
+            elif self.discrimination_mode == "rasch_1pl":
+                a_q = torch.ones_like(sub2_out["tilde_mu"])
+            elif self.discrimination_mode == "rasch_1pl_scalar" and self.sub4.a_scalar is not None:
+                a_q = (F.softplus(self.sub4.a_scalar) + self.delta_a).expand_as(sub2_out["tilde_mu"]).float()
+            elif self.discrimination_mode == "id_2pl" and self.sub4.a_id_emb is not None:
+                a_q = F.softplus(self.sub4.a_id_emb(q_ids).squeeze(-1).float()) + self.delta_a
+            else:
+                raw_a = self.sub4.fc_a(c_C).squeeze(-1).float()
+                floor = 1e-4 if self.discrimination_mode == "content_2pl_no_floor" else self.delta_a
+                a_q = F.softplus(raw_a) + floor
         else:
             E_txt_q = self.acd_E_txt_q[q_ids]
             mask_txt_q = self.acd_mask_txt_q[q_ids]
@@ -286,6 +394,13 @@ class ACDMMKTv3(nn.Module):
                 return_cross_weights=return_cross_weights,
             )
 
+            kc_basis = None
+            if self.ortho_mode == "subspace":
+                # Extract top-r orthonormal basis of concept embedding space via SVD
+                _, _, vh = torch.linalg.svd(all_kc_emb.detach().float(), full_matrices=False)
+                r_k = min(self.subspace_rank, vh.size(0))
+                kc_basis = vh[:r_k].t()
+
             # 3. Difficulty Decomposition & Gram-Schmidt Orthogonalization (Subsystem 2.2 & 2.3)
             sub2_out = self.sub2(
                 v_stem=sub1_out["v_stem"],
@@ -296,17 +411,25 @@ class ACDMMKTv3(nn.Module):
                 m_img_q=mod_masks[:, 0:1],
                 c_C=c_C,
                 mu_concept_prior=mu_concept_prior,
+                q_ids=q_ids,
+                kc_subspace_basis=kc_basis,
             )
 
             # 4. Item Discrimination a_q (Subsystem 4.1 branch)
-            if self.use_solution:
-                disc_in = torch.cat([c_C, sub1_out["v_stem"], sub1_out["v_sol"]], dim=-1)
+            if not self.use_deep_irt or self.discrimination_mode == "rasch_1pl":
+                a_q = torch.ones_like(sub2_out["tilde_mu"])
+            elif self.discrimination_mode == "rasch_1pl_scalar" and self.sub4.a_scalar is not None:
+                a_q = (F.softplus(self.sub4.a_scalar) + self.delta_a).expand_as(sub2_out["tilde_mu"]).float()
+            elif self.discrimination_mode == "id_2pl" and self.sub4.a_id_emb is not None:
+                a_q = F.softplus(self.sub4.a_id_emb(q_ids).squeeze(-1).float()) + self.delta_a
             else:
-                disc_in = torch.cat([c_C, sub1_out["v_stem"]], dim=-1)
-
-            raw_a = self.sub4.fc_a(disc_in).squeeze(-1).float() if self.use_deep_irt else torch.ones_like(sub2_out["tilde_mu"])
-
-        a_q = F.softplus(raw_a) + self.delta_a if self.use_deep_irt else torch.ones_like(sub2_out["tilde_mu"])
+                if self.use_solution:
+                    disc_in = torch.cat([c_C, sub1_out["v_stem"], sub1_out["v_sol"]], dim=-1)
+                else:
+                    disc_in = torch.cat([c_C, sub1_out["v_stem"]], dim=-1)
+                raw_a = self.sub4.fc_a(disc_in).squeeze(-1).float()
+                floor = 1e-4 if self.discrimination_mode == "content_2pl_no_floor" else self.delta_a
+                a_q = F.softplus(raw_a) + floor
 
         item_props = {
             "q_ids": q_ids,
@@ -328,6 +451,7 @@ class ACDMMKTv3(nn.Module):
             "tilde_mu": sub2_out["tilde_mu"],
             "mu_q": sub2_out["mu_q"],
             "d_q": sub2_out["d_q"],
+            "tilde_d": sub2_out["tilde_d"],
             "x_q": sub2_out["x_q"],
             "a_q": a_q,
         }
@@ -614,6 +738,7 @@ class ACDMMKTv3(nn.Module):
             else:
                 v_post_diag = torch.zeros((B, L, self.d_post_diag), device=device, dtype=torch.float32)
 
+        x_query_seq = (c_C_seq + d_q_seq) if self.query_decoupled else None
         h_seq, tilde_x_seq, alpha_ret = self.sub3(
             x_seq=x_seq,
             c_C_seq=c_C_seq,
@@ -623,6 +748,9 @@ class ACDMMKTv3(nn.Module):
             delta_t_lag=norm_delta_t_lag,
             delta_t_kc=norm_delta_t_kc,
             v_post_diag=v_post_diag,
+            x_query_seq=x_query_seq,
+            kc_first_flag=batch.get("kc_first_flag"),
+            batch_flag=batch.get("batch_flag"),
         )
 
         # -------------------------------------------------------------
@@ -636,6 +764,7 @@ class ACDMMKTv3(nn.Module):
             v_sol_t=v_sol_seq,
             tilde_mu_t=tilde_mu_seq,
             tilde_x_t=tilde_x_seq,
+            q_ids_seq=q_seq,
         )
 
         return {
