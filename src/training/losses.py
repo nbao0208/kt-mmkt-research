@@ -812,3 +812,122 @@ class ACDMMKTv3Loss(nn.Module):
         return total_loss, metrics
 
 
+class ACDMMKTv3_1Loss(nn.Module):
+    """
+    Multi-Task Objective for ACD-MMKTv3.1 (Section 5 of docs/models/ACD-MMKTv3.1.md):
+        L = L_BCE + beta_D * L_D^(IRT-IW) + lambda_sparse * L_sparse + lambda_epsilon * L_eps
+    (L2 network parameter regularization lambda_reg * ||Theta||_2^2 is applied via AdamW weight decay.)
+
+    Key upgrades over v3.0:
+    1. L_D^(IRT-IW) averages Kelley-weighted squared error against leak-free offline 2PL-IRT
+       difficulty b_q^(IRT) directly across active interactions (loss_mask), sharing the exact
+       denominator with L_BCE so gradient contribution scales monotonically with N_q * omega_q.
+    2. Explicit L2 shrinkage L_eps on LLTM-R item residuals epsilon_q over seen training items.
+    """
+
+    def __init__(
+        self,
+        beta_d: float = 0.20,
+        lambda_sparse: float = 0.01,
+        lambda_epsilon: float = 0.01,
+        kappa: float = 10.0,
+    ):
+        """
+        Initialize ACDMMKTv3_1Loss.
+
+        Args:
+            beta_d: Coefficient for 2PL-IRT interaction-weighted difficulty loss (default: 0.20).
+            lambda_sparse: Coefficient for L2 shrinkage on Delta_mu_stem and Delta_mu_sol (default: 0.01).
+            lambda_epsilon: Coefficient for L2 shrinkage on LLTM-R item residuals epsilon_q (default: 0.01).
+            kappa: Kelley shrinkage smoothing constant (default: 10.0).
+        """
+        super().__init__()
+        self.beta_d = float(beta_d)
+        self.lambda_sparse = float(lambda_sparse)
+        self.lambda_epsilon = float(lambda_epsilon)
+        self.kappa = float(kappa)
+        self.bce_loss_fn = MaskedBCELoss()
+
+    def forward(
+        self,
+        model_outputs: Dict[str, Any],
+        targets: torch.Tensor,
+        loss_mask: torch.Tensor,
+        n_q_all: torch.Tensor,
+        b_q_irt: Optional[torch.Tensor],
+        q_seq: torch.Tensor,
+    ) -> Tuple[torch.Tensor, Dict[str, float]]:
+        """
+        Compute total ACD-MMKTv3.1 loss and individual loss metrics.
+
+        Args:
+            model_outputs: Output dictionary from ACDMMKTv3_1.forward().
+            targets: Binary correctness targets [B, L].
+            loss_mask: Active interaction validity mask [B, L].
+            n_q_all: Fold-specific training attempt counts N_q [num_questions].
+            b_q_irt: Leak-free offline 2PL-IRT item difficulties b_q^(IRT) [num_questions].
+            q_seq: Question ID sequence [B, L].
+
+        Returns:
+            Tuple of (total_loss, metrics_dict).
+        """
+        logits = model_outputs["logits"]
+        device = logits.device
+
+        # 1. Primary Knowledge Tracing BCE Loss
+        l_bce = self.bce_loss_fn(logits, targets, loss_mask)
+
+        # 2. Interaction-Weighted 2PL-IRT Difficulty Supervision L_D^(IRT-IW)
+        l_diff = torch.tensor(0.0, device=device)
+        if self.beta_d > 0.0:
+            if b_q_irt is None:
+                raise ValueError("ACDMMKTv3_1Loss requires b_q_irt when beta_d > 0.0.")
+            tmu_seq = model_outputs.get("clean_tilde_mu", model_outputs["tilde_mu"]).float()
+            lm = loss_mask.bool()
+            if lm.any() and (not torch.is_grad_enabled() or tmu_seq.requires_grad):
+                q_act = q_seq[lm].long()
+                n_act = n_q_all.to(q_act.device)[q_act].to(device).float()
+                b_act = b_q_irt.to(q_act.device)[q_act].to(device).float()
+                omega_act = n_act / (n_act + self.kappa)
+                l_diff = (omega_act * (tmu_seq[lm] - b_act).pow(2)).mean()
+
+        # 3. Multimodal Deviation Shrinkage (L_sparse) & LLTM-R Residual Shrinkage (L_eps)
+        l_sparse = torch.tensor(0.0, device=device)
+        l_eps = torch.tensor(0.0, device=device)
+        clean_props = model_outputs.get("clean_item_props")
+        unique_q = model_outputs.get("unique_q")
+
+        if clean_props is not None and unique_q is not None and len(unique_q) > 0:
+            if self.lambda_sparse > 0.0:
+                sparse_terms = []
+                for key in ("delta_mu_stem", "delta_mu_sol"):
+                    term = clean_props.get(key)
+                    if term is not None and (not torch.is_grad_enabled() or term.requires_grad or (term != 0).any()):
+                        sparse_terms.append(term.float().pow(2))
+                if len(sparse_terms) > 0:
+                    l_sparse = sum(sparse_terms).mean()
+
+            if self.lambda_epsilon > 0.0 and "epsilon_q" in clean_props:
+                eps_vals = clean_props["epsilon_q"].float()
+                seen_u = n_q_all.to(unique_q.device)[unique_q] > 0
+                if seen_u.any() and (not torch.is_grad_enabled() or eps_vals.requires_grad):
+                    l_eps = eps_vals[seen_u.to(eps_vals.device)].pow(2).mean()
+
+        total_loss = (
+            l_bce
+            + self.beta_d * l_diff
+            + self.lambda_sparse * l_sparse
+            + self.lambda_epsilon * l_eps
+        )
+
+        metrics = {
+            "loss_total": float(total_loss.item()),
+            "loss_bce": float(l_bce.item()),
+            "loss_diff": float(l_diff.item()),
+            "loss_sparse": float(l_sparse.item()),
+            "loss_eps": float(l_eps.item()),
+        }
+        return total_loss, metrics
+
+
+

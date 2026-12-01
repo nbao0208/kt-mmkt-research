@@ -414,17 +414,18 @@ def run_statistical_calibration_audit(
 # 2. Offline 2PL-IRT Calibration & C6/C11/C13 Psychometric Audit
 # ---------------------------------------------------------------------------
 
-def fit_offline_2pl_irt_fold0_train(
+def fit_offline_2pl_irt_fold_train(
     dataset_key: str,
     data_dir: str,
     num_questions: int,
     out_path: str,
     device: torch.device,
+    val_fold: int = 0,
     max_iters: int = 250,
 ) -> Dict[str, Any]:
     """
-    Fit an independent 2PL-IRT model (theta_u, b_q, a_q > 0) strictly on Fold-0 Training
-    interactions (Folds 1..4) via MAP estimation with alternating theta standardization.
+    Fit an independent 2PL-IRT model (theta_u, b_q, a_q > 0) strictly on Training
+    interactions (all folds except val_fold) via MAP estimation with alternating theta standardization.
     Zero validation or test leakage.
     """
     if os.path.exists(out_path):
@@ -432,7 +433,7 @@ def fit_offline_2pl_irt_fold0_train(
         if saved.get("num_questions") == num_questions:
             return saved
 
-    train_folds = [1, 2, 3, 4]
+    train_folds = [f for f in range(5) if f != int(val_fold)]
     u_list, q_list, r_list = [], [], []
     for f in train_folds:
         sd = torch.load(os.path.join(data_dir, f"sequences_fold_{f}.pt"), map_location="cpu")
@@ -520,6 +521,26 @@ def fit_offline_2pl_irt_fold0_train(
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     torch.save(payload, out_path)
     return payload
+
+
+def fit_offline_2pl_irt_fold0_train(
+    dataset_key: str,
+    data_dir: str,
+    num_questions: int,
+    out_path: str,
+    device: torch.device,
+    max_iters: int = 250,
+) -> Dict[str, Any]:
+    """Backward-compatible wrapper fitting leak-free 2PL-IRT strictly on Fold-0 Train splits."""
+    return fit_offline_2pl_irt_fold_train(
+        dataset_key=dataset_key,
+        data_dir=data_dir,
+        num_questions=num_questions,
+        out_path=out_path,
+        device=device,
+        val_fold=0,
+        max_iters=max_iters,
+    )
 
 
 def run_psychometric_c6_c11_c13_audit(
@@ -824,6 +845,15 @@ def run_c12_monotonicity_audit(
             dk = strided["delta_t_kc"][idx]
             kc_b = torch.where(dk >= 0, torch.clamp(dk / 16.118, 0.0, 1.0), torch.zeros_like(dk)).to(device)
 
+        if "kc_first_flag" in strided:
+            kc_first_b = strided["kc_first_flag"][idx].to(device)
+        elif "delta_t_kc" in strided:
+            kc_first_b = (strided["delta_t_kc"][idx] < 0).float().to(device)
+        else:
+            kc_first_b = None
+
+        batch_flag_b = strided["batch_flag"][idx].to(device) if "batch_flag" in strided else None
+
         v_post = None
         if model.post_diag_mode == "diagnostic" and "post_diag_vec" in strided:
             pv = strided["post_diag_vec"]
@@ -834,10 +864,13 @@ def run_c12_monotonicity_audit(
         v_stem_b = cache["v_stem"][q_seq]
         v_sol_b = cache["v_sol"][q_seq]
         tilde_mu_base = cache["tilde_mu"][q_seq]
+        x_query_b = (c_C_b + d_q_b) if getattr(model, "query_decoupled", False) else None
 
         # Reconstruction error & decision faithfulness (no grad needed)
         with torch.no_grad():
             recon = cache["mu_concept"][q_seq] + cache["delta_mu_stem"][q_seq] + cache["delta_mu_sol"][q_seq]
+            if "epsilon_q" in cache:
+                recon = recon + cache["epsilon_q"][q_seq]
             err = (tilde_mu_base - recon)[em_b].abs().max().item() if em_b.any() else 0.0
             max_recon_err = max(max_recon_err, float(err))
 
@@ -857,6 +890,9 @@ def run_c12_monotonicity_audit(
                 delta_t_lag=lag_b,
                 delta_t_kc=kc_b,
                 v_post_diag=v_post,
+                x_query_seq=x_query_b,
+                kc_first_flag=kc_first_b,
+                batch_flag=batch_flag_b,
             )
             _, probs_var, theta_var, _ = model.sub4(
                 h_t=h_seq,
@@ -897,7 +933,19 @@ def run_c12_monotonicity_audit(
             with torch.no_grad():
                 mu_base_0 = torch.sigmoid(tilde_mu_base)
                 x_base_0 = c_C_b + mu_base_0.unsqueeze(-1) * d_q_b
-                h0, tx0, _ = model.sub3(x_base_0, c_C_b, mu_base_0, d_q_b, r_seq, lag_b, kc_b, v_post)
+                h0, tx0, _ = model.sub3(
+                    x_seq=x_base_0,
+                    c_C_seq=c_C_b,
+                    mu_q_seq=mu_base_0,
+                    d_q_seq=d_q_b,
+                    r_seq=r_seq,
+                    delta_t_lag=lag_b,
+                    delta_t_kc=kc_b,
+                    v_post_diag=v_post,
+                    x_query_seq=x_query_b,
+                    kc_first_flag=kc_first_b,
+                    batch_flag=batch_flag_b,
+                )
                 _, p0, _, _ = model.sub4(h0, c_C_b, d_q_b, v_stem_b, v_sol_b, tilde_mu_base, tx0)
 
                 for t_idx in sample_steps:
@@ -911,7 +959,19 @@ def run_c12_monotonicity_audit(
                         tmu_pert[:, t_idx] = tmu_pert[:, t_idx] + dlt
                         mu_p = torch.sigmoid(tmu_pert)
                         x_p = c_C_b + mu_p.unsqueeze(-1) * d_q_b
-                        hp, txp, _ = model.sub3(x_p, c_C_b, mu_p, d_q_b, r_seq, lag_b, kc_b, v_post)
+                        hp, txp, _ = model.sub3(
+                            x_seq=x_p,
+                            c_C_seq=c_C_b,
+                            mu_q_seq=mu_p,
+                            d_q_seq=d_q_b,
+                            r_seq=r_seq,
+                            delta_t_lag=lag_b,
+                            delta_t_kc=kc_b,
+                            v_post_diag=v_post,
+                            x_query_seq=x_query_b,
+                            kc_first_flag=kc_first_b,
+                            batch_flag=batch_flag_b,
+                        )
                         _, pp, _, _ = model.sub4(hp, c_C_b, d_q_b, v_stem_b, v_sol_b, tmu_pert, txp)
                         cf_violations[dlt] += int((pp[smask, t_idx] > p0[smask, t_idx]).sum().item())
 

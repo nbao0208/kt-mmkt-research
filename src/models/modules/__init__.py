@@ -53,6 +53,13 @@ from src.models.modules.atomic_monotonic_retriever import (
 from src.models.modules.identifiable_2pl_irt import (
     Identifiable2PLIRT,
 )
+from src.models.modules.semantic_lltmr_psychometrics import (
+    SemanticConceptEncoder,
+    LLTMRPsychometricDecomposer,
+)
+from src.models.modules.pairwise_monotonic_retriever import (
+    PairwiseMonotonicRetriever,
+)
 
 __all__ = [
     "ModalityImputationLayer",
@@ -80,4 +87,7 @@ __all__ = [
     "IdentifiableRaschHypergraph",
     "AtomicMonotonicRetriever",
     "Identifiable2PLIRT",
+    "SemanticConceptEncoder",
+    "LLTMRPsychometricDecomposer",
+    "PairwiseMonotonicRetriever",
 ]

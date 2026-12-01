@@ -82,7 +82,7 @@ def load_eedi_static_item_bank(
     full_path = os.path.join(processed_dir, "static_item_bank.pt")
     mg_path = os.path.join(processed_dir, "mg_static_item_bank.pt")
 
-    if model_type.lower() in ("acd_mmkt", "acd_mmkt_v2", "acd_mmkt_v3"):
+    if model_type.lower() in ("acd_mmkt", "acd_mmkt_v2", "acd_mmkt_v3", "acd_mmkt_v3_1"):
         if not os.path.exists(full_path):
             raise FileNotFoundError(f"Full static item bank not found at {full_path}")
         try:
@@ -400,7 +400,7 @@ class EediDataset(Dataset):
 
         # Dynamic Modality Dropout strictly matching ACD-MMKTv3 vs MG-MMKT semantics
         if self.is_train and self.p_drop > 0.0:
-            if self.model_type in ("acd_mmkt_v2", "acd_mmkt_v3"):
+            if self.model_type in ("acd_mmkt_v2", "acd_mmkt_v3", "acd_mmkt_v3_1"):
                 # Text is 100% preserved; drop only stem visual channel (m_img^s is identically 0)
                 drop_q = (torch.rand(self.max_seq_len) >= self.p_drop).float()
                 mod_mask_seq[:, 0] = mod_mask_seq[:, 0] * drop_q

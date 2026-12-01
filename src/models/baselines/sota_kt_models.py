@@ -76,6 +76,7 @@ class _MonotonicCausalAttentionLayer(nn.Module):
         key: torch.Tensor,
         value: torch.Tensor,
         include_self: bool = True,
+        key_mask: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         B, L, D = query.shape
         device = query.device
@@ -90,23 +91,29 @@ class _MonotonicCausalAttentionLayer(nn.Module):
         if self.use_decay and self.gamma is not None:
             idx = torch.arange(L, device=device)
             pos_dist = torch.clamp(idx.unsqueeze(1) - idx.unsqueeze(0), min=0).float()
-            # Context-aware monotonic decay as in AKT
+            # Context-aware monotonic decay as in AKT (exclude masked key positions)
             strict_lower = torch.tril(torch.ones(L, L, device=device, dtype=torch.float32), diagonal=-1)
-            att_sig = torch.sigmoid(scores.float()) * strict_lower.unsqueeze(0).unsqueeze(0)
+            if key_mask is not None:
+                valid_k = key_mask.bool().unsqueeze(1).unsqueeze(2).float()
+                att_sig = torch.sigmoid(scores.float()) * strict_lower.unsqueeze(0).unsqueeze(0) * valid_k
+            else:
+                att_sig = torch.sigmoid(scores.float()) * strict_lower.unsqueeze(0).unsqueeze(0)
             prefix = torch.cumsum(att_sig, dim=-1)
             total_row = prefix[..., -1:].expand_as(prefix)
             d_ctx = pos_dist.unsqueeze(0).unsqueeze(0) * torch.clamp(total_row - prefix, min=0.0)
             rate = F.softplus(self.gamma).view(1, self.num_heads, 1, 1)
             scores = scores - rate * d_ctx
 
-        scores_m = scores.masked_fill(causal_mask.unsqueeze(0).unsqueeze(0), -1e9)
-        if not include_self:
-            scores_m = scores_m.clone()
-            scores_m[:, :, 0, :] = 0.0
+        combined_mask = causal_mask.unsqueeze(0).unsqueeze(0)
+        if key_mask is not None:
+            combined_mask = combined_mask | (~key_mask.bool()).unsqueeze(1).unsqueeze(2)
+
+        scores_m = scores.masked_fill(combined_mask, -1e9)
+        all_masked = combined_mask.all(dim=-1, keepdim=True)
+        if all_masked.any():
+            scores_m = scores_m.masked_fill(all_masked, 0.0)
         w = F.softmax(scores_m.float(), dim=-1).type_as(scores)
-        if not include_self:
-            w = w.masked_fill(causal_mask.unsqueeze(0).unsqueeze(0), 0.0)
-            w[:, :, 0, :] = 0.0
+        w = w.masked_fill(combined_mask, 0.0)
         w = self.dropout(w)
         out = torch.matmul(w, V).transpose(1, 2).contiguous().view(B, L, D)
         return self.out_proj(out)
@@ -192,6 +199,7 @@ class AKTBaseline(nn.Module):
     def forward(self, batch: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
         q_seq = batch["q_seq"].long()
         r_seq = batch["r_seq"].long()
+        seq_mask = batch.get("seq_mask")
         leaf_kcs, leaf_kc_mask = _extract_batch_kcs(batch, self.bank_leaf_kcs, self.bank_kc_mask)
 
         c = _pool_kcs(self.kc_emb, leaf_kcs, leaf_kc_mask)
@@ -205,13 +213,13 @@ class AKTBaseline(nn.Module):
         x = c + mu * d
         y = c + self.r_emb(r_seq) + mu * self.f_r_emb(r_seq)
 
-        tx = self.norm_x1(x + self.dropout(self.enc_x(x, x, x, include_self=True)))
+        tx = self.norm_x1(x + self.dropout(self.enc_x(x, x, x, include_self=True, key_mask=seq_mask)))
         tx = self.norm_x2(tx + self.dropout(self.ffn_x(tx)))
 
-        ty = self.norm_y1(y + self.dropout(self.enc_y(y, y, y, include_self=True)))
+        ty = self.norm_y1(y + self.dropout(self.enc_y(y, y, y, include_self=True, key_mask=seq_mask)))
         ty = self.norm_y2(ty + self.dropout(self.ffn_y(ty)))
 
-        h = self.norm_h1(self.retriever(tx, tx, ty, include_self=False))
+        h = self.norm_h1(self.retriever(tx, tx, ty, include_self=False, key_mask=seq_mask))
         h = h.clone()
         h[:, 0, :] = self.h_init.unsqueeze(0).expand(q_seq.size(0), self.d_model)
 

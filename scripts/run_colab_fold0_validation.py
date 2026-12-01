@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import copy
 import gc
+import inspect
 import json
 import math
 import os
@@ -28,7 +29,7 @@ import re
 import shutil
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -613,6 +614,7 @@ def _evaluate_model_predictions(
     test_loader: DataLoader,
     mu_concept_prior: torch.Tensor,
     device: torch.device,
+    strip_batch_modality_masks: bool = False,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Run deterministic inference on test_loader and return flat probs & targets."""
     model.eval()
@@ -620,7 +622,11 @@ def _evaluate_model_predictions(
     preds, targets = [], []
     with torch.no_grad():
         for batch in test_loader:
-            batch = {k: (v.to(device, non_blocking=True) if isinstance(v, torch.Tensor) else v) for k, v in batch.items()}
+            batch = {
+                k: (v.to(device, non_blocking=True) if isinstance(v, torch.Tensor) else v)
+                for k, v in batch.items()
+                if not (strip_batch_modality_masks and k == "modality_masks")
+            }
             em = batch.get("eval_mask", batch["loss_mask"]).bool()
             out = model(batch, mu_concept_prior=mu_concept_prior.to(device), use_cache=True)
             if em.any():
@@ -685,7 +691,14 @@ def _run_extra_eval_hooks(
         mod_drop = mod_orig.clone()
         mod_drop[vis_idx, 0] = 0.0
         model.bank_modality_masks.copy_(mod_drop)
-        p_drop100, t_drop100 = _evaluate_model_predictions(model, test_loader, mu_prior, device)
+        # Strip batch["modality_masks"] so ACDMMKTv3.forward respects dropped bank_modality_masks
+        p_drop100, t_drop100 = _evaluate_model_predictions(
+            model,
+            test_loader,
+            mu_prior,
+            device,
+            strip_batch_modality_masks=True,
+        )
         model.bank_modality_masks.copy_(mod_orig)
         vm = ctx["strata"]["q_stem_image"]
         extras["stress_test_drop100"] = {
@@ -823,12 +836,28 @@ def execute_single_experiment(
         heldout_qs = rng.choice(num_questions, size=max(1, int(0.15 * num_questions)), replace=False)
         heldout_q_mask_item[heldout_qs] = True
         heldout_t = torch.tensor(heldout_q_mask_item, dtype=torch.bool)
-        # Mask out held-out questions from train_loader loss_mask AND replace held-out q_seq in train with valid dummy or keep in sequence?
-        # Strictly exclude held-out items from appearing in train & val sequences entirely!
+        seen_candidates = np.where(~heldout_q_mask_item)[0]
+        first_seen_q = int(seen_candidates[0]) if len(seen_candidates) > 0 else 0
+        # Strictly exclude held-out items from appearing in train & val sequences (IDs, responses, and masks)
         for loader_obj in (train_loader, val_loader):
             ds = loader_obj.dataset
-            q_tensor = ds.seq_data["q_seq"]
+            q_tensor = ds.seq_data["q_seq"].clone()
             is_held = heldout_t[q_tensor]
+            q_tensor[is_held] = first_seen_q
+            ds.seq_data["q_seq"] = q_tensor
+
+            r_tensor = ds.seq_data["r_seq"].clone()
+            r_tensor[is_held] = 0
+            ds.seq_data["r_seq"] = r_tensor
+
+            if "post_diag_vec" in ds.seq_data and ds.seq_data["post_diag_vec"] is not None:
+                pv = ds.seq_data["post_diag_vec"].clone()
+                if pv.ndim == 4:
+                    pv[:, is_held, :] = 0.0
+                else:
+                    pv[is_held, :] = 0.0
+                ds.seq_data["post_diag_vec"] = pv
+
             ds.seq_data["seq_mask"] = ds.seq_data["seq_mask"] & (~is_held)
             ds.loss_mask = ds.loss_mask & (~is_held)
             ds.custom_eval_mask = ds.custom_eval_mask & (~is_held)
@@ -1006,6 +1035,146 @@ def execute_single_experiment(
     return payload
 
 
+def reaudit_existing_experiment(
+    spec: ExperimentSpec,
+    dataset_key: str,
+    profile_cfg: Dict[str, Any],
+    out_root: str,
+    drive_backup_dir: Optional[str],
+    reaudit_hooks: Optional[Tuple[str, ...]],
+    logger: Any,
+) -> Dict[str, Any]:
+    """
+    Reload a previously trained Fold-0 checkpoint and re-run extra audit hooks
+    (e.g. monotonicity, stress_test) without retraining, updating result.json.
+    """
+    exp_dir = os.path.join(out_root, dataset_key, spec.exp_id)
+    res_json_path = os.path.join(exp_dir, "result.json")
+    ckpt_path = os.path.join(exp_dir, "best_model.pt")
+    if not os.path.exists(res_json_path):
+        raise FileNotFoundError(f"Missing result.json for --reaudit-only at {res_json_path}")
+    if not os.path.exists(ckpt_path):
+        raise FileNotFoundError(f"Missing best_model.pt for --reaudit-only at {ckpt_path}")
+
+    with open(res_json_path, "r", encoding="utf-8") as f:
+        payload = json.load(f)
+
+    target_hooks = tuple(
+        h for h in spec.extra_eval
+        if (reaudit_hooks is None or h in reaudit_hooks)
+    )
+    if not target_hooks:
+        logger.info(f"[REAUDIT-SKIP] {dataset_key}/{spec.exp_id}: no matching extra_eval hooks ({reaudit_hooks}).")
+        return payload
+
+    ds_cfg = load_yaml_config("configs/dataset/eedi_task34.yaml" if dataset_key == "eedi" else "configs/dataset/xes3g5m.yaml")
+    tr_cfg = load_yaml_config("configs/train_acd_mmkt_v3_eedi.yaml" if dataset_key == "eedi" else "configs/train_acd_mmkt_v3.yaml")
+    model_cfg = load_yaml_config("configs/model/acd_mmkt_v3.yaml")
+    paths = resolve_dataset_paths(dataset_key=dataset_key, dataset_cfg=ds_cfg, train_cfg=tr_cfg)
+    data_dir = paths["data_dir"]
+
+    tr_merged = copy.deepcopy(tr_cfg)
+    for k, v in profile_cfg.items():
+        tr_merged[k] = v
+    for k, v in spec.train_overrides.items():
+        tr_merged[k] = v
+
+    device_str = str(tr_merged.get("device", "cuda:0" if torch.cuda.is_available() else "cpu"))
+    device = torch.device(device_str)
+    num_questions = int(ds_cfg.get("num_questions", 7652))
+    post_diag_mode = spec.model_overrides.get("post_diag_mode", tr_merged.get("post_diag_mode", "none"))
+
+    static_bank = load_static_item_bank_for_dataset(dataset_key, data_dir, model_type="acd_mmkt_v3")
+    aux = load_acd_v3_fold_metadata(data_dir, val_fold=0, num_questions=num_questions)
+    ctx = build_aligned_test_context(dataset_key, data_dir)
+
+    need_loader = any(h in ("stress_test", "rep_geometry") for h in target_hooks)
+    test_loader = None
+    if need_loader:
+        _, _, test_loader, _ = get_dataloaders_for_dataset(
+            dataset_key=dataset_key,
+            data_dir=data_dir,
+            val_fold=0,
+            model_type="acd_mmkt_v3",
+            batch_size=int(tr_merged.get("batch_size", 64)),
+            test_batch_size=int(tr_merged.get("test_batch_size", 128)),
+            p_drop=0.0,
+            test_stride=int(tr_merged.get("test_stride", 100)),
+            num_workers=int(tr_merged.get("num_workers", 2)),
+        )
+
+    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    ckpt_mcfg = ckpt.get("model_cfg", {})
+    valid_init_params = set(inspect.signature(ACDMMKTv3.__init__).parameters.keys()) - {"self", "static_item_bank"}
+
+    m_kwargs: Dict[str, Any] = {
+        "d_raw_txt": int(model_cfg.get("d_raw_txt", 768)),
+        "d_raw_img": int(model_cfg.get("d_raw_img", 768)),
+        "d_model": int(model_cfg.get("d_model", 128)),
+        "num_heads": int(model_cfg.get("num_heads", 4)),
+        "max_seq_len": int(model_cfg.get("max_seq_len", 200)),
+        "dropout": float(model_cfg.get("dropout", 0.15)),
+        "p_drop": float(tr_merged.get("p_drop", 0.15)),
+        "hgnn_layers": int(model_cfg.get("hgnn_layers", 2)),
+        "gamma_vis": float(model_cfg.get("gamma_vis", 1.5)),
+        "delta_a": float(model_cfg.get("delta_a", 0.1)),
+        "post_diag_mode": post_diag_mode,
+    }
+    m_kwargs.update(spec.model_overrides)
+    for k, v in ckpt_mcfg.items():
+        mapped_k = "p_drop" if k == "p_visual_drop" else k
+        if mapped_k in valid_init_params:
+            m_kwargs[mapped_k] = v
+
+    model = ACDMMKTv3(static_item_bank=static_bank, **m_kwargs)
+    model.load_state_dict(ckpt["model_state_dict"], strict=True)
+    model.to(device)
+    model.eval()
+
+    spec_eval = replace(spec, extra_eval=target_hooks)
+    new_extras = _run_extra_eval_hooks(
+        spec_eval,
+        model,
+        dataset_key,
+        data_dir,
+        static_bank,
+        test_loader,
+        aux["mu_concept_prior"],
+        ctx,
+        device,
+    )
+    payload.setdefault("extra", {}).update(new_extras)
+
+    with open(res_json_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2)
+
+    if "monotonicity" in new_extras:
+        mn = new_extras["monotonicity"]
+        logger.info(
+            f"[REAUDIT {dataset_key}/{spec.exp_id}] Monotonicity: "
+            f"viol={mn['dphat_dmu_gt_0_violation_rate_pct']:.4f}%, "
+            f"|dtheta/dmu|_mean={mn['dtheta_dmu_abs_mean']:.6f}, "
+            f"max={mn['dtheta_dmu_abs_max']:.6f}, cf={mn['counterfactual_violation_rates_pct']}"
+        )
+    if "stress_test_drop100" in new_extras:
+        st = new_extras["stress_test_drop100"]
+        logger.info(
+            f"[REAUDIT {dataset_key}/{spec.exp_id}] Stress-Test Drop100: "
+            f"overall_auc={st['overall_auc']:.4f}, visual_slice_auc={st['visual_slice_auc']:.4f}"
+        )
+
+    if drive_backup_dir:
+        dst_dir = os.path.join(drive_backup_dir, dataset_key, spec.exp_id)
+        os.makedirs(dst_dir, exist_ok=True)
+        shutil.copy2(res_json_path, os.path.join(dst_dir, "result.json"))
+
+    del model, static_bank
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    return payload
+
+
 # ---------------------------------------------------------------------------
 # Suite 6: Master Markdown Synthesizer
 # ---------------------------------------------------------------------------
@@ -1165,6 +1334,9 @@ def parse_args():
     parser.add_argument("--dataset", type=str, choices=["eedi", "xes3g5m", "both"], default="both")
     parser.add_argument("--suite", type=str, choices=["1", "2", "3", "4", "5", "6", "all"], default="all")
     parser.add_argument("--priority", type=str, choices=["core", "full"], default="core")
+    parser.add_argument("--exp-ids", type=str, default=None, help="Comma-separated list of exp_id to run selectively.")
+    parser.add_argument("--reaudit-only", action="store_true", help="Reload saved best_model.pt and re-run extra_eval hooks without retraining.")
+    parser.add_argument("--reaudit-hooks", type=str, default=None, help="Comma-separated subset of extra_eval hooks for --reaudit-only (e.g. monotonicity,stress_test).")
     parser.add_argument("--profile", type=str, default="colab_t4")
     parser.add_argument("--num-epochs", type=int, default=None)
     parser.add_argument("--out-root", type=str, default="outputs/checkpoints/colab_fold0_validation")
@@ -1184,14 +1356,28 @@ def main():
     ref_cfg = load_yaml_config("configs/train_acd_mmkt_v3_eedi.yaml")
     prof_cfg = ref_cfg.get("profiles", {}).get(args.profile, {})
 
-    selected_suites = {1, 2, 3, 4, 5} if args.suite == "all" else ({int(args.suite)} if args.suite != "6" else set())
-    selected_specs = [
-        sp for sp in catalog
-        if sp.suite in selected_suites and (args.priority == "full" or sp.priority == "core")
-    ]
+    reaudit_hooks: Optional[Tuple[str, ...]] = None
+    if args.reaudit_hooks:
+        reaudit_hooks = tuple(h.strip() for h in args.reaudit_hooks.split(",") if h.strip())
+
+    if args.exp_ids:
+        requested = [x.strip() for x in args.exp_ids.split(",") if x.strip()]
+        catalog_ids = {sp.exp_id for sp in catalog}
+        unknown = [x for x in requested if x not in catalog_ids]
+        if unknown:
+            raise ValueError(f"Unknown exp_id(s) in --exp-ids: {unknown}")
+        requested_set = set(requested)
+        selected_specs = [sp for sp in catalog if sp.exp_id in requested_set]
+    else:
+        selected_suites = {1, 2, 3, 4, 5} if args.suite == "all" else ({int(args.suite)} if args.suite != "6" else set())
+        selected_specs = [
+            sp for sp in catalog
+            if sp.suite in selected_suites and (args.priority == "full" or sp.priority == "core")
+        ]
 
     if args.dry_run:
-        print(f"=== DRY RUN (dataset={args.dataset}, suite={args.suite}, priority={args.priority}, profile={args.profile}) ===")
+        mode_str = "reaudit_only" if args.reaudit_only else ("selective" if args.exp_ids else args.priority)
+        print(f"=== DRY RUN (dataset={args.dataset}, suite={args.suite}, mode={mode_str}, profile={args.profile}, hooks={reaudit_hooks}) ===")
         total_runs = 0
         for ds in datasets:
             ds_specs = [sp for sp in selected_specs if ds in sp.datasets]
@@ -1205,19 +1391,31 @@ def main():
     for ds in datasets:
         ds_specs = [sp for sp in selected_specs if ds in sp.datasets]
         for idx, sp in enumerate(ds_specs, 1):
-            logger.info(f"[{ds.upper()} {idx}/{len(ds_specs)}] Starting {sp.exp_id}: {sp.title}")
-            execute_single_experiment(
-                spec=sp,
-                dataset_key=ds,
-                profile_cfg=prof_cfg,
-                num_epochs_override=args.num_epochs,
-                out_root=args.out_root,
-                force=args.force,
-                drive_backup_dir=args.drive_backup_dir,
-                logger=logger,
-            )
+            if args.reaudit_only:
+                logger.info(f"[{ds.upper()} {idx}/{len(ds_specs)}] Re-auditing {sp.exp_id}: {sp.title}")
+                reaudit_existing_experiment(
+                    spec=sp,
+                    dataset_key=ds,
+                    profile_cfg=prof_cfg,
+                    out_root=args.out_root,
+                    drive_backup_dir=args.drive_backup_dir,
+                    reaudit_hooks=reaudit_hooks,
+                    logger=logger,
+                )
+            else:
+                logger.info(f"[{ds.upper()} {idx}/{len(ds_specs)}] Starting {sp.exp_id}: {sp.title}")
+                execute_single_experiment(
+                    spec=sp,
+                    dataset_key=ds,
+                    profile_cfg=prof_cfg,
+                    num_epochs_override=args.num_epochs,
+                    out_root=args.out_root,
+                    force=args.force,
+                    drive_backup_dir=args.drive_backup_dir,
+                    logger=logger,
+                )
 
-    if args.suite in ("6", "all"):
+    if not args.exp_ids and not args.reaudit_only and args.suite in ("6", "all"):
         synthesize_colab_markdown_report(datasets=datasets, out_root=args.out_root)
         if args.drive_backup_dir:
             for fname in ("acd_mmkt_v3_colab_fold0_validation_results.md", "acd_mmkt_v3_colab_fold0_validation_results.json"):

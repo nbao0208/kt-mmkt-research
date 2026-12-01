@@ -260,13 +260,20 @@ class ACDv3ExplainabilityEngine:
 
         # Tier 2
         md.append("## Tầng 2: Giải Phẫu Nguồn Gây Khó (Difficulty Source Anatomy)")
-        md.append("Phương trình phân rã cộng tính trên thang Logit: $\\tilde{\\mu}_{q} = \\mu_{\\text{concept}} + \\Delta \\mu_{\\text{stem}} + \\Delta \\mu_{\\text{sol}}$")
+        has_eps = "epsilon_q" in t2
+        if has_eps:
+            md.append("Phương trình phân rã cộng tính LLTM-R trên thang Logit: $\\tilde{\\mu}_{q} = \\mu_{\\text{concept}} + \\Delta \\mu_{\\text{stem}} + \\Delta \\mu_{\\text{sol}} + \\epsilon_q$")
+        else:
+            md.append("Phương trình phân rã cộng tính trên thang Logit: $\\tilde{\\mu}_{q} = \\mu_{\\text{concept}} + \\Delta \\mu_{\\text{stem}} + \\Delta \\mu_{\\text{sol}}$")
         md.append("| Thành phần Độ khó | Ký hiệu | Giá trị Logit | Tỷ trọng Đóng góp |")
         md.append("| :--- | :---: | :---: | :---: |")
-        abs_tot = abs(t2["mu_concept"]) + abs(t2["delta_mu_stem"]) + abs(t2["delta_mu_sol"]) + 1e-8
+        eps_abs = abs(t2.get("epsilon_q", 0.0)) if has_eps else 0.0
+        abs_tot = abs(t2["mu_concept"]) + abs(t2["delta_mu_stem"]) + abs(t2["delta_mu_sol"]) + eps_abs + 1e-8
         md.append(f"| **Độ khó Khái niệm Nền tảng** | $\\mu_{{\\text{{concept}}}}$ | {t2['mu_concept']:+.4f} | {abs(t2['mu_concept'])/abs_tot*100:.1f}% |")
         md.append(f"| **Tải Nhận thức Đề bài** | $\\Delta \\mu_{{\\text{{stem}}}}$ | {t2['delta_mu_stem']:+.4f} | {abs(t2['delta_mu_stem'])/abs_tot*100:.1f}% |")
         md.append(f"| **Tải Giải thuật Lời giải** | $\\Delta \\mu_{{\\text{{sol}}}}$ | {t2['delta_mu_sol']:+.4f} | {abs(t2['delta_mu_sol'])/abs_tot*100:.1f}% |")
+        if has_eps:
+            md.append(f"| **Phần dư Đặc thù Bài tập (LLTM-R)** | $\\epsilon_{{q_t}}$ | {t2['epsilon_q']:+.4f} | {eps_abs/abs_tot*100:.1f}% |")
         md.append(f"| **Tổng Logit Tái lập** | $\\tilde{{\\mu}}_{{q}}^{{\\text{{rec}}}}$ | {t2['tilde_mu_reconstructed']:+.4f} | Sai số tái lập: {abs(t2['tilde_mu_reconstructed'] - t1['tilde_mu']):.2e} |\n")
 
         # Tier 3

@@ -249,3 +249,139 @@ def test_existing_eedi_fold0_checkpoint_loads_strictly():
         post_diag_mode=mcfg.get("post_diag_mode", "diagnostic"),
     )
     model.load_state_dict(ckpt["model_state_dict"], strict=True)
+
+
+def test_akt_cold_start_seq_mask_blocks_heldout_gradients_and_nans():
+    bank = _make_synthetic_bank()
+    for baseline_name in ("akt_id", "akt_early_fusion"):
+        model = build_sota_baseline(
+            baseline_name,
+            num_questions=32,
+            num_kcs=12,
+            d_model=32,
+            max_seq_len=12,
+            static_item_bank=bank,
+        )
+        batch = _make_synthetic_batch(B=4, L=12, num_q=32)
+        heldout_q = 7
+        # Place heldout_q at step 0 and step 4, then mask and replace as execute_single_experiment does
+        batch["q_seq"][:, 0] = heldout_q
+        batch["q_seq"][:, 4] = heldout_q
+        batch["q_seq"][batch["q_seq"] == heldout_q] = 0
+        batch["r_seq"][:, 0] = 0
+        batch["r_seq"][:, 4] = 0
+        batch["seq_mask"][:, 0] = False
+        batch["seq_mask"][:, 4] = False
+        batch["loss_mask"][:, 0] = False
+        batch["loss_mask"][:, 4] = False
+
+        model.train()
+        out = model(batch)
+        assert torch.isfinite(out["logits"]).all()
+        assert torch.isfinite(out["probs"]).all()
+
+        loss = torch.nn.functional.binary_cross_entropy_with_logits(
+            out["logits"][batch["loss_mask"]],
+            batch["r_seq"][batch["loss_mask"]].float(),
+        )
+        loss.backward()
+        if model.q_diff.weight.grad is not None:
+            assert float(model.q_diff.weight.grad[heldout_q].abs().item()) == 0.0
+
+        # Verify key_mask=False prevents step 4 from influencing step 5+ predictions
+        model.eval()
+        with torch.no_grad():
+            p_orig = model(batch)["probs"][:, 5:].clone()
+            batch_pert = {k: v.clone() if isinstance(v, torch.Tensor) else v for k, v in batch.items()}
+            batch_pert["r_seq"][:, 4] = 1 - batch_pert["r_seq"][:, 4]
+            p_pert = model(batch_pert)["probs"][:, 5:]
+            assert torch.allclose(p_orig, p_pert, atol=1e-6), f"seq_mask leak at masked step 4 in {baseline_name}"
+
+
+def test_stress_test_strip_batch_modality_masks_actually_drops_visuals():
+    from torch.utils.data import DataLoader
+    from scripts.run_colab_fold0_validation import _evaluate_model_predictions
+
+    bank = _make_synthetic_bank()
+    bank["modality_masks"][:, 0] = 1.0  # ensure all items have stem visual modality
+    model = ACDMMKTv3(static_item_bank=bank, d_model=32, num_heads=4, max_seq_len=12)
+    model.eval()
+
+    batch = _make_synthetic_batch(B=4, L=12, num_q=32)
+    batch_with_mask = {**batch, "modality_masks": torch.ones((4, 12, 3), dtype=torch.float32)}
+    batch_no_mask = dict(batch)
+
+    class _SingleBatchLoader(DataLoader):
+        def __init__(self, b):
+            self._b = b
+
+        def __iter__(self):
+            yield self._b
+
+    mu_prior = torch.zeros(32, dtype=torch.float32)
+    device = torch.device("cpu")
+
+    p_vis, _ = _evaluate_model_predictions(model, _SingleBatchLoader(batch_with_mask), mu_prior, device)
+
+    # Drop all stem visuals on bank_modality_masks
+    model.bank_modality_masks[:, 0] = 0.0
+    p_dropped_stripped, _ = _evaluate_model_predictions(
+        model, _SingleBatchLoader(batch_with_mask), mu_prior, device, strip_batch_modality_masks=True
+    )
+    p_dropped_nokey, _ = _evaluate_model_predictions(
+        model, _SingleBatchLoader(batch_no_mask), mu_prior, device, strip_batch_modality_masks=False
+    )
+
+    assert p_dropped_stripped.shape == p_dropped_nokey.shape
+    assert torch.allclose(torch.tensor(p_dropped_stripped), torch.tensor(p_dropped_nokey), atol=1e-6)
+    assert not torch.allclose(torch.tensor(p_dropped_stripped), torch.tensor(p_vis), atol=1e-5)
+
+
+def test_run_c12_monotonicity_audit_exact_zero_leak_for_query_decoupled():
+    from src.evaluation.local_validation_suite import run_c12_monotonicity_audit
+
+    bank = _make_synthetic_bank(num_q=32, num_kcs=12)
+    model = ACDMMKTv3(
+        static_item_bank=bank,
+        d_model=32,
+        num_heads=4,
+        max_seq_len=12,
+        query_decoupled=True,
+        decay_mode="pairwise_realtime",
+    )
+    model.eval()
+
+    # Use strictly non-repeating question IDs within each window so only step t depends on tilde_mu_{q,t}
+    B, L = 4, 12
+    torch.manual_seed(11)
+    q_seq = torch.arange(L, dtype=torch.long).unsqueeze(0).expand(B, L).clone()
+    r_seq = torch.randint(0, 2, (B, L))
+    eval_mask = torch.ones((B, L), dtype=torch.bool)
+    eval_mask[:, 0] = False
+
+    ctx = {
+        "strided_seq": {
+            "q_seq": q_seq,
+            "r_seq": r_seq,
+            "norm_delta_t_lag": torch.rand((B, L)) * 0.4,
+            "norm_delta_t_kc": torch.rand((B, L)) * 0.4,
+            "kc_first_flag": (torch.rand((B, L)) < 0.2).float(),
+            "batch_flag": (torch.rand((B, L)) < 0.5).float(),
+            "post_diag_vec": torch.randn((B, L, 8)),
+        },
+        "eval_mask": eval_mask,
+    }
+    mu_prior = torch.zeros(32, dtype=torch.float32)
+    res = run_c12_monotonicity_audit(
+        "eedi",
+        model,
+        ctx,
+        mu_prior,
+        device=torch.device("cpu"),
+    )
+
+    assert res["dtheta_dmu_abs_mean"] < 1e-6, f"Expected zero leakage mean, got {res['dtheta_dmu_abs_mean']}"
+    assert res["dtheta_dmu_abs_max"] < 1e-6, f"Expected zero leakage max, got {res['dtheta_dmu_abs_max']}"
+    assert res["dphat_dmu_gt_0_violation_rate_pct"] == 0.0
+    for k, val in res["counterfactual_violation_rates_pct"].items():
+        assert val == 0.0, f"Unexpected counterfactual violation at {k}: {val}"
