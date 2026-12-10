@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ACD-MMKTv3 Evidence &amp; Inference Explorer (Fold 0)</title>
+  <title>ACD-MMKT v3 / v3.1 Evidence &amp; Inference Explorer (Fold 0)</title>
   <link rel="stylesheet" href="/static/vendor/katex/katex.min.css" />
   <link rel="stylesheet" href="/static/css/styles.css" />
   <script defer src="/static/vendor/katex/katex.min.js"></script>
@@ -22,8 +22,8 @@
       <div class="brand">
         <span class="brand-badge">Fold 0</span>
         <div>
-          <h1 class="brand-title">ACD-MMKTv3 Evidence &amp; Inference Explorer</h1>
-          <p class="brand-subtitle">Psychometric Multimodal Attribution vs. pyKT Baselines (DKT · DKVMN · SAKT)</p>
+          <h1 class="brand-title">ACD-MMKT v3 / v3.1 Evidence Explorer</h1>
+          <p class="brand-subtitle">Psychometric Multimodal Attribution · v3 vs. v3.1 &amp; pyKT Baselines</p>
         </div>
       </div>
     </div>
@@ -37,6 +37,22 @@
         <button id="tab-xes3g5m" class="ds-tab" data-dataset="xes3g5m" role="tab" aria-selected="false">
           <span class="ds-name">XES3G5M</span>
           <span class="ds-meta" id="meta-xes3g5m">3,613 students · ZH → EN</span>
+        </button>
+      </div>
+
+      <div class="model-switcher-wrap" aria-label="Select ACD-MMKT Model Version">
+        <div id="model-switcher" class="model-switcher" role="tablist">
+          <button class="model-tab active" data-model="acd_mmkt_v3" role="tab" aria-selected="true">
+            <span class="model-tab-dot" style="background:#2563EB"></span>
+            <span>ACD-MMKTv3</span>
+          </button>
+          <button class="model-tab" data-model="acd_mmkt_v3_1_pairwise_gcn" role="tab" aria-selected="false">
+            <span class="model-tab-dot" style="background:#BE185D"></span>
+            <span>v3.1 (GCN)</span>
+          </button>
+        </div>
+        <button id="btn-reload-models" class="icon-btn mini-scan-btn" title="Re-scan disk for newly copied ACD-MMKTv3.1 checkpoints" aria-label="Scan Checkpoints">
+          ↻
         </button>
       </div>
     </div>
@@ -76,9 +92,11 @@
           <label class="field-label" for="preset-select">Research Case Preset</label>
           <select id="preset-select">
             <option value="acd_beats_all">ACD Beats All 3 Baselines</option>
+            <option value="v3_1_beats_v3" id="opt-preset-v31-beats" disabled>v3.1 Beats v3 (Flipped Right)</option>
             <option value="visual_rich">Visual Diagram Rich (Scaffold/Overload)</option>
             <option value="remedial">Remedial Wins (After Error)</option>
             <option value="cold_start">Cold-Start Rare Items (Nq ≤ 10)</option>
+            <option value="long_gap">Long Forgetting Gaps (Δt ≥ 1d)</option>
             <option value="misconceptions" id="opt-preset-misconceptions">Misconception Traps (Eedi)</option>
             <option value="long_seq">Long Trajectories (T ≥ 200)</option>
             <option value="all">All Test Students</option>
@@ -128,36 +146,33 @@
               <h2 id="active-student-title">Select a Student</h2>
               <span id="active-student-split" class="tag tag-neutral hidden"></span>
               <span id="active-student-length" class="tag tag-neutral"></span>
-              <span id="active-student-faith" class="tag tag-emerald hidden" title="Live forward probs match saved Fold-0 test_predictions.npy"></span>
+              <span id="active-student-faith" class="tag tag-emerald hidden" title="Live forward probs match saved Fold-0 predictions"></span>
             </div>
             <div id="student-kpi-strip" class="kpi-strip"></div>
           </div>
 
           <div class="trajectory-actions">
             <div class="step-nav-group">
-              <button id="btn-prev-win" class="mini-btn" title="Previous step where ACD beats all baselines (Shortcut: J)">◀ Win (J)</button>
+              <button id="btn-prev-win" class="mini-btn" title="Previous step where active ACD model beats all baselines (Shortcut: J)">◀ Win (J)</button>
               <button id="btn-prev-step" class="mini-btn" title="Previous step (Shortcut: Left Arrow)">←</button>
               <span id="step-counter-badge" class="step-badge mono">Step — / —</span>
               <button id="btn-next-step" class="mini-btn" title="Next step (Shortcut: Right Arrow)">→</button>
-              <button id="btn-next-win" class="mini-btn" title="Next step where ACD beats all baselines (Shortcut: K)">Win (K) ▶</button>
+              <button id="btn-next-win" class="mini-btn" title="Next step where active ACD model beats all baselines (Shortcut: K)">Win (K) ▶</button>
             </div>
           </div>
         </div>
 
         <!-- Model Legend + Step Filters + Window Range -->
         <div class="trajectory-toolbar">
-          <div class="model-toggles" id="model-legend-toggles">
-            <label class="legend-chip"><input type="checkbox" data-model="acd_mmkt_v3" checked /><span class="swatch" style="background:#2563EB"></span>ACD-MMKTv3</label>
-            <label class="legend-chip"><input type="checkbox" data-model="dkt" checked /><span class="swatch swatch-dashed" style="background:#D97706"></span>DKT</label>
-            <label class="legend-chip"><input type="checkbox" data-model="dkvmn" checked /><span class="swatch" style="background:#0D9488"></span>DKVMN</label>
-            <label class="legend-chip"><input type="checkbox" data-model="sakt" checked /><span class="swatch" style="background:#9333EA"></span>SAKT</label>
-          </div>
+          <div class="model-toggles" id="model-legend-toggles"></div>
 
           <div class="step-filter-pills" id="step-filter-pills">
             <button class="pill-btn active" data-filter="all">All Steps</button>
             <button class="pill-btn" data-filter="acd_beats">ACD Beats Baselines</button>
+            <button class="pill-btn hidden" id="pill-filter-v31-beats" data-filter="v3_1_beats_v3">v3.1 Beats v3</button>
             <button class="pill-btn" data-filter="visual">Visual Diagrams</button>
             <button class="pill-btn" data-filter="after_error">After Error</button>
+            <button class="pill-btn" data-filter="long_gap">Long Gap (≥1d)</button>
             <button class="pill-btn" data-filter="same_kc">Same KC as Selected</button>
           </div>
 
@@ -171,7 +186,7 @@
         <div class="chart-track-wrap">
           <div class="track-label-row">
             <span class="track-title">Track 1 · Predicted Probability Trajectory $\hat{p}_t$ vs. Ground Truth $r_t$</span>
-            <span class="track-hint">Click any step to inspect question &amp; 4-tier evidence · Shaded green = ACD beats all 3 baselines</span>
+            <span class="track-hint">Click any step to inspect question &amp; 4-tier evidence · Shaded green = active ACD model beats all 3 baselines</span>
           </div>
           <div id="traj-prob-chart" class="svg-host"></div>
         </div>
@@ -179,7 +194,7 @@
         <!-- Track 2: Synced Psychometric Latent Dynamics -->
         <div class="chart-track-wrap">
           <div class="track-label-row">
-            <span class="track-title">Track 2 · ACD-MMKTv3 Latent Ability $\theta_{u,t}$ vs. Item Difficulty $\tilde{\mu}_{q,t}$ (Logit Scale)</span>
+            <span class="track-title" id="track2-title">Track 2 · <span id="track2-model-name">ACD-MMKTv3</span> Latent Ability $\theta_{u,t}$ vs. Item Difficulty $\tilde{\mu}_{q,t}$ (Logit Scale)</span>
             <span class="track-hint"><span class="legend-inline-dot" style="background:#2563EB"></span>$\theta_{u,t}$ &nbsp; <span class="legend-inline-dot" style="background:#DC2626"></span>$\tilde{\mu}_{q,t}$ &nbsp; Green/Red fill = $\Delta_{\text{gap}} = \theta_{u,t} - \tilde{\mu}_{q,t}$</span>
           </div>
           <div id="traj-psych-chart" class="svg-host"></div>
@@ -196,7 +211,7 @@
           <div class="loading-state">Select a step on the trajectory to inspect question details.</div>
         </section>
 
-        <!-- Right Column: ACD-MMKTv3 4-Tier Visual Evidence Suite -->
+        <!-- Right Column: 4-Tier Quantitative Evidence Suite -->
         <section class="card evidence-card" id="evidence-panel">
           <div class="loading-state">Select a step on the trajectory to inspect 4-tier evidence $\mathcal{E}_t$.</div>
         </section>
@@ -204,7 +219,7 @@
     </main>
   </div>
 
-  <!-- Shared Trajectory Hover Tooltip -->
+  <!-- Shared Trajectory & Token Hover Tooltip -->
   <div id="chart-tooltip" class="chart-tooltip hidden"></div>
 
   <!-- Dataset Fold-0 Benchmark & Stratification Overview Modal -->
@@ -218,6 +233,20 @@
         <button id="btn-close-overview" class="icon-btn" aria-label="Close modal">&times;</button>
       </div>
       <div id="overview-modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Checkpoint Guidance Modal for v3.1 variants not yet placed on disk -->
+  <div id="checkpoint-guide-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ckpt-guide-title">
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3 id="ckpt-guide-title">ACD-MMKTv3.1 Checkpoint Not Found Locally</h3>
+          <p id="ckpt-guide-subtitle" class="muted" style="margin:2px 0 0;font-size:12px;"></p>
+        </div>
+        <button id="btn-close-ckpt-guide" class="icon-btn" aria-label="Close modal">&times;</button>
+      </div>
+      <div id="ckpt-guide-body" class="modal-body"></div>
     </div>
   </div>
 

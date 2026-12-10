@@ -237,6 +237,47 @@ class LLTMRPsychometricDecomposer(nn.Module):
         )
         self.norm_d_raw = nn.LayerNorm(d_model)
 
+    def content_difficulty_modules(self) -> list:
+        """
+        Return the list of active content difficulty projection modules
+        (W_txt, w_txt, W_vis, w_vis, W_sol, w_sol) frozen during Stage 2 in ACD-MMKTv3.2.
+        """
+        modules = [self.fc_txt_hidden, self.fc_txt_out]
+        if self.fc_vis_hidden is not None and self.fc_vis_out is not None:
+            modules.extend([self.fc_vis_hidden, self.fc_vis_out])
+        if self.fc_sol_hidden is not None and self.fc_sol_out is not None:
+            modules.extend([self.fc_sol_hidden, self.fc_sol_out])
+        return modules
+
+    def content_difficulty_parameters(self) -> list:
+        """
+        Return all trainable parameter tensors belonging to the content difficulty heads.
+        """
+        params = []
+        for mod in self.content_difficulty_modules():
+            params.extend(list(mod.parameters()))
+        return params
+
+    def set_content_difficulty_trainable(self, trainable: bool) -> None:
+        """
+        Enable or freeze gradient updates for all content difficulty projection heads.
+        """
+        flag = bool(trainable)
+        for param in self.content_difficulty_parameters():
+            param.requires_grad = flag
+
+    def set_residual_trainable(self, trainable: bool, reset_zero: bool = False) -> None:
+        """
+        Enable or freeze gradient updates for per-item LLTM-R residuals epsilon_q,
+        optionally resetting the residual table to exact zeros.
+        """
+        if self.item_diff_residual is None:
+            return
+        if reset_zero:
+            with torch.no_grad():
+                nn.init.zeros_(self.item_diff_residual.weight)
+        self.item_diff_residual.weight.requires_grad = bool(trainable)
+
     def forward(
         self,
         v_stem: torch.Tensor,
@@ -249,6 +290,8 @@ class LLTMRPsychometricDecomposer(nn.Module):
         mu_concept_prior: torch.Tensor,
         q_ids: torch.Tensor,
         seen_item_mask: Optional[torch.Tensor] = None,
+        enable_residual: bool = True,
+        detach_content_diff_inputs: bool = False,
     ) -> Dict[str, torch.Tensor]:
         """
         Compute 4-term LLTM-R difficulty decomposition and dual exercise representations.
@@ -264,6 +307,9 @@ class LLTMRPsychometricDecomposer(nn.Module):
             mu_concept_prior: Fixed Empirical Bayes concept logit anchor [M].
             q_ids: Item indices [M].
             seen_item_mask: Optional boolean mask [num_questions] where True denotes q in Q_train.
+            enable_residual: Whether item-specific residual epsilon_q is active (Stage 2) or zeroed (Stage 1).
+            detach_content_diff_inputs: When True (Stage 2), detach inputs entering the frozen content
+                difficulty heads so neither L_BCE nor L_sparse propagates through them into Subsystem 1.
 
         Returns:
             Dictionary of difficulty components, d_q, historical x_q, and difficulty-free x_query.
@@ -271,29 +317,35 @@ class LLTMRPsychometricDecomposer(nn.Module):
         mu_concept = mu_concept_prior.view(-1).float()
         m_img_flat = m_img_q.view(-1).float()
 
+        # Isolate inputs to content difficulty heads when frozen in Stage 2
+        u_txt_in = u_txt_q.detach().float() if detach_content_diff_inputs else u_txt_q.float()
+        u_cross_in = u_cross_q.detach().float() if detach_content_diff_inputs else u_cross_q.float()
+        bar_lam_in = bar_lambda_q.detach().view(-1).float() if detach_content_diff_inputs else bar_lambda_q.view(-1).float()
+        v_sol_in = v_sol.detach().float() if detach_content_diff_inputs else v_sol.float()
+
         # Stem text cognitive load
-        h_txt = F.gelu(self.fc_txt_hidden(u_txt_q.float()))
+        h_txt = F.gelu(self.fc_txt_hidden(u_txt_in))
         delta_mu_txt = self.fc_txt_out(h_txt).squeeze(-1).float()
 
         # Bidirectional signed visual cognitive load in [-gamma_vis, +gamma_vis]
         if self.use_visual and self.fc_vis_hidden is not None and self.fc_vis_out is not None:
-            h_vis = F.gelu(self.fc_vis_hidden(u_cross_q.float()))
+            h_vis = F.gelu(self.fc_vis_hidden(u_cross_in))
             raw_vis = self.fc_vis_out(h_vis).squeeze(-1).float()
             delta_mu_vis = self.gamma_vis * torch.tanh(raw_vis) * m_img_flat
         else:
             delta_mu_vis = torch.zeros_like(delta_mu_txt)
 
-        delta_mu_stem = delta_mu_txt + m_img_flat * bar_lambda_q.view(-1).float() * delta_mu_vis
+        delta_mu_stem = delta_mu_txt + m_img_flat * bar_lam_in * delta_mu_vis
 
         # Solution algorithmic load
         if self.use_solution and self.fc_sol_hidden is not None and self.fc_sol_out is not None:
-            h_sol = F.gelu(self.fc_sol_hidden(v_sol.float()))
+            h_sol = F.gelu(self.fc_sol_hidden(v_sol_in))
             delta_mu_sol = self.fc_sol_out(h_sol).squeeze(-1).float()
         else:
             delta_mu_sol = torch.zeros_like(delta_mu_stem)
 
-        # Item-specific LLTM-R residual epsilon_q (strictly 0 for unseen questions)
-        if self.item_diff_residual is not None:
+        # Item-specific LLTM-R residual epsilon_q (strictly 0 in Stage 1 and for unseen questions)
+        if enable_residual and self.item_diff_residual is not None:
             raw_eps = self.item_diff_residual(q_ids.long()).squeeze(-1).float()
             if seen_item_mask is not None:
                 is_seen = seen_item_mask[q_ids.long()].float()

@@ -81,7 +81,7 @@ def load_static_item_bank_optimized(
     full_path = os.path.join(processed_dir, "static_item_bank.pt")
     mg_path = os.path.join(processed_dir, "mg_static_item_bank.pt")
 
-    if model_type.lower() in ("acd_mmkt", "acd_mmkt_v2", "acd_mmkt_v3", "acd_mmkt_v3_1"):
+    if model_type.lower() in ("acd_mmkt", "acd_mmkt_v2", "acd_mmkt_v3", "acd_mmkt_v3_1", "acd_mmkt_v3_2"):
         if os.path.exists(full_path):
             try:
                 # Use mmap=True to avoid loading 4.5 GB into physical CPU RAM
@@ -90,7 +90,7 @@ def load_static_item_bank_optimized(
                 bank = torch.load(full_path, map_location="cpu")
 
             # Load auxiliary metadata if available in processed_dir
-            if model_type.lower() in ("acd_mmkt_v3", "acd_mmkt_v3_1"):
+            if model_type.lower() in ("acd_mmkt_v3", "acd_mmkt_v3_1", "acd_mmkt_v3_2"):
                 aux_path = os.path.join(processed_dir, "acd_v3_aux_metadata.pt")
                 if os.path.exists(aux_path):
                     aux_data = torch.load(aux_path, map_location="cpu")
@@ -214,7 +214,7 @@ class XES3G5MDataset(Dataset):
                 self.patch_valid_mask = bank_dict["patch_valid_mask"]
             aux_loaded = True
         elif data_dir:
-            aux_name = "acd_v3_aux_metadata.pt" if self.model_type in ("acd_mmkt_v3", "acd_mmkt_v3_1") else "acd_v2_aux_metadata.pt"
+            aux_name = "acd_v3_aux_metadata.pt" if self.model_type in ("acd_mmkt_v3", "acd_mmkt_v3_1", "acd_mmkt_v3_2") else "acd_v2_aux_metadata.pt"
             aux_file = os.path.join(data_dir, aux_name)
             if os.path.exists(aux_file):
                 aux_data = torch.load(aux_file, map_location="cpu")
@@ -231,7 +231,7 @@ class XES3G5MDataset(Dataset):
                     self.patch_valid_mask = aux_data["patch_valid_mask"]
                 aux_loaded = True
         elif isinstance(static_item_bank, str) and os.path.isdir(static_item_bank):
-            aux_name = "acd_v3_aux_metadata.pt" if self.model_type in ("acd_mmkt_v3", "acd_mmkt_v3_1") else "acd_v2_aux_metadata.pt"
+            aux_name = "acd_v3_aux_metadata.pt" if self.model_type in ("acd_mmkt_v3", "acd_mmkt_v3_1", "acd_mmkt_v3_2") else "acd_v2_aux_metadata.pt"
             aux_file = os.path.join(static_item_bank, aux_name)
             if os.path.exists(aux_file):
                 aux_data = torch.load(aux_file, map_location="cpu")
@@ -250,7 +250,7 @@ class XES3G5MDataset(Dataset):
 
         if not aux_loaded:
             # Fallback path
-            fallback_aux = os.path.join("data", "processed", "XES3G5M", "acd_v3_aux_metadata.pt" if self.model_type in ("acd_mmkt_v3", "acd_mmkt_v3_1") else "acd_v2_aux_metadata.pt")
+            fallback_aux = os.path.join("data", "processed", "XES3G5M", "acd_v3_aux_metadata.pt" if self.model_type in ("acd_mmkt_v3", "acd_mmkt_v3_1", "acd_mmkt_v3_2") else "acd_v2_aux_metadata.pt")
             if os.path.exists(fallback_aux):
                 aux_data = torch.load(fallback_aux, map_location="cpu")
                 self.N_q = aux_data["N_q_folds"][self.fold]
@@ -347,7 +347,7 @@ class XES3G5MDataset(Dataset):
 
         # Apply Dynamic Modality Dropout during training
         if self.is_train and self.p_drop > 0.0:
-            if self.model_type in ("acd_mmkt_v2", "acd_mmkt_v3", "acd_mmkt_v3_1"):
+            if self.model_type in ("acd_mmkt_v2", "acd_mmkt_v3", "acd_mmkt_v3_1", "acd_mmkt_v3_2"):
                 # ACD-MMKT Constraint: Text is 100% preserved. Only visual channels dropped.
                 drop_q = (torch.rand(self.max_seq_len) >= self.p_drop).float()
                 drop_s = (torch.rand(self.max_seq_len) >= self.p_drop).float()

@@ -17,7 +17,7 @@ Post-training diagnostics executed automatically for every variant:
 4. Fixed 100% forced missing-image stress test passing modified modality_masks with use_cache=False.
 5. Sample 4-Tier Explainability Markdown report (including Tier-2 epsilon_q).
 6. Paired Student-Clustered Bootstrap (2,000 reps) + DeLong + Holm-Bonferroni against available Fold-0 references
-   and synthesis to `outputs/reports/acd_mmkt_v3_1_fold0_results.md` and `.json`.
+   and synthesis to `outputs/reports/acd_mmkt_v3_1/acd_mmkt_v3_1_fold0_results.md` and `.json`.
 """
 
 from __future__ import annotations
@@ -351,7 +351,7 @@ def execute_v3_1_experiment(
     mu_concept_prior = item_bank_meta.get("mu_concept")
 
     # Fit or load leak-free Fold-0 Train 2PL-IRT targets
-    irt_path = os.path.join("outputs/reports/local_validation", f"{dataset_key}_fold0_offline_2pl_irt.pt")
+    irt_path = os.path.join("outputs/reports/acd_mmkt_v3/local_validation", f"{dataset_key}_fold0_offline_2pl_irt.pt")
     irt_fit = fit_offline_2pl_irt_fold_train(
         dataset_key=dataset_key,
         data_dir=data_dir,
@@ -488,13 +488,14 @@ def execute_v3_1_experiment(
 def _discover_reference_predictions(dataset_key: str) -> Dict[str, np.ndarray]:
     """Locate available Fold-0 reference test_predictions.npy for statistical comparison."""
     refs: Dict[str, np.ndarray] = {}
-    ckpt_root = "outputs/checkpoints/eedi" if dataset_key == "eedi" else "outputs/checkpoints"
+    ckpt_root = f"outputs/checkpoints/acd_mmkt_v3/{dataset_key}"
+    colab_root = "outputs/checkpoints/acd_mmkt_v3/colab_fold0_validation"
     candidates = {
         "ref_v3_full": os.path.join(ckpt_root, "acd_mmkt_v3_full_5fold/acd_mmkt_v3_fold0/test_predictions.npy"),
-        "sota_akt_early_fusion": os.path.join("outputs/checkpoints/colab_fold0_validation", dataset_key, "sota_akt_early_fusion/test_predictions.npy"),
-        "c10_pairwise_realtime_repair": os.path.join("outputs/checkpoints/colab_fold0_validation", dataset_key, "c10_pairwise_realtime_repair/test_predictions.npy"),
-        "c13_irt_target_supervision": os.path.join("outputs/checkpoints/colab_fold0_validation", dataset_key, "c13_irt_target_supervision/test_predictions.npy"),
-        "acd_mmkt_v3_repaired_full": os.path.join("outputs/checkpoints/colab_fold0_validation", dataset_key, "acd_mmkt_v3_repaired_full/test_predictions.npy"),
+        "sota_akt_early_fusion": os.path.join(colab_root, dataset_key, "sota_akt_early_fusion/test_predictions.npy"),
+        "c10_pairwise_realtime_repair": os.path.join(colab_root, dataset_key, "c10_pairwise_realtime_repair/test_predictions.npy"),
+        "c13_irt_target_supervision": os.path.join(colab_root, dataset_key, "c13_irt_target_supervision/test_predictions.npy"),
+        "acd_mmkt_v3_repaired_full": os.path.join(colab_root, dataset_key, "acd_mmkt_v3_repaired_full/test_predictions.npy"),
     }
     for name, path in candidates.items():
         if os.path.exists(path):
@@ -505,8 +506,8 @@ def _discover_reference_predictions(dataset_key: str) -> Dict[str, np.ndarray]:
 def synthesize_v3_1_fold0_report(
     datasets: List[str],
     out_root: str,
-    report_md_path: str = "outputs/reports/acd_mmkt_v3_1_fold0_results.md",
-    report_json_path: str = "outputs/reports/acd_mmkt_v3_1_fold0_results.json",
+    report_md_path: str = "outputs/reports/acd_mmkt_v3_1/acd_mmkt_v3_1_fold0_results.md",
+    report_json_path: str = "outputs/reports/acd_mmkt_v3_1/acd_mmkt_v3_1_fold0_results.json",
 ) -> None:
     """Aggregate Fold-0 results for ACD-MMKTv3.1, run paired statistical tests, and export Markdown + JSON."""
     lines = [
@@ -702,7 +703,7 @@ def parse_args():
     parser.add_argument("--seeds", type=str, default="42", help="Comma-separated random seeds (default: '42')")
     parser.add_argument("--profile", type=str, default="colab_t4", help="Hardware profile from train YAML")
     parser.add_argument("--num-epochs", type=int, default=None, help="Override training epochs")
-    parser.add_argument("--out-root", type=str, default="outputs/checkpoints/acd_mmkt_v3_1_fold0")
+    parser.add_argument("--out-root", type=str, default="outputs/checkpoints/acd_mmkt_v3_1/fold0")
     parser.add_argument("--drive-backup-dir", type=str, default=None)
     parser.add_argument("--force", action="store_true", help="Re-run even if result.json exists")
     parser.add_argument("--synthesize-only", action="store_true", help="Skip training and synthesize report only")
@@ -760,7 +761,7 @@ def main():
     synthesize_v3_1_fold0_report(datasets=datasets, out_root=args.out_root)
     if args.drive_backup_dir:
         for fname in ("acd_mmkt_v3_1_fold0_results.md", "acd_mmkt_v3_1_fold0_results.json"):
-            src = os.path.join("outputs/reports", fname)
+            src = os.path.join("outputs/reports/acd_mmkt_v3_1", fname)
             if os.path.exists(src):
                 shutil.copy2(src, os.path.join(args.drive_backup_dir, fname))
 

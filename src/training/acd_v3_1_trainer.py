@@ -45,7 +45,7 @@ class ACDMMKTv3_1Trainer:
         device: Optional[Union[str, torch.device]] = None,
         precision: str = "fp32",
         grad_accum_steps: int = 1,
-        save_dir: str = "outputs/checkpoints/acd_mmkt_v3_1_fold0",
+        save_dir: str = "outputs/checkpoints/acd_mmkt_v3_1/xes3g5m/acd_mmkt_v3_1_fold0",
         val_fold: int = 0,
         model_cfg: Optional[Dict[str, Any]] = None,
         warmup_epochs: int = 2,

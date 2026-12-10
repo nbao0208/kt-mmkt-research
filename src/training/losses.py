@@ -930,4 +930,141 @@ class ACDMMKTv3_1Loss(nn.Module):
         return total_loss, metrics
 
 
+class ACDMMKTv3_2Loss(nn.Module):
+    """
+    Two-Stage Content-Preserving Multi-Task Objective for ACD-MMKTv3.2
+    (Section 5 of docs/models/ACD-MMKTv3.2.md):
+        L^(s) = L_BCE + beta_D^(s) * L_D^(CTT-IW) + lambda_sparse * (Delta_stem^2 + Delta_sol^2)
+                + I(s == 2) * lambda_epsilon * (1/|Q_train|) * sum_{q in Q_train} epsilon_q^2
+
+    Key properties:
+    1. Zero dependency on offline 2PL-IRT difficulty labels b_q^(IRT).
+    2. L_D^(CTT-IW) supervises tilde_mu directly against empirical Bayes smoothed CTT error rate D_q
+       with Kelley confidence weight omega_q = N_q / (N_q + kappa), normalized over active interactions
+       in loss_mask so it shares the exact denominator with L_BCE.
+    3. Stage 1 (s=1): beta_D^(1) > 0, epsilon_q == 0, content heads learn full multimodal variance.
+    4. Stage 2 (s=2): beta_D^(2) = 0, content difficulty heads are frozen & detached, and L_eps shrinks
+       per-item residuals epsilon_q over all Q_train items while L_BCE calibrates dynamic 2PL-IRT.
+    """
+
+    def __init__(
+        self,
+        beta_d_stage1: float = 0.10,
+        lambda_sparse: float = 0.005,
+        lambda_epsilon: float = 0.05,
+        kappa: float = 10.0,
+    ):
+        """
+        Initialize ACDMMKTv3_2Loss.
+
+        Args:
+            beta_d_stage1: Stage-1 weight for CTT interaction-weighted difficulty loss L_D^(CTT-IW) (default: 0.10).
+            lambda_sparse: Stage-1 weight for L2 shrinkage on Delta_mu_stem and Delta_mu_sol (default: 0.005).
+            lambda_epsilon: Stage-2 weight for L2 shrinkage on LLTM-R residuals epsilon_q over Q_train (default: 0.05).
+            kappa: Kelley confidence smoothing constant (default: 10.0).
+        """
+        super().__init__()
+        self.beta_d_stage1 = float(beta_d_stage1)
+        self.lambda_sparse = float(lambda_sparse)
+        self.lambda_epsilon = float(lambda_epsilon)
+        self.kappa = float(kappa)
+        self.bce_loss_fn = MaskedBCELoss()
+
+    def forward(
+        self,
+        model_outputs: Dict[str, Any],
+        targets: torch.Tensor,
+        loss_mask: torch.Tensor,
+        n_q_all: torch.Tensor,
+        d_q_all: Optional[torch.Tensor],
+        q_seq: torch.Tensor,
+        stage: Optional[int] = None,
+    ) -> Tuple[torch.Tensor, Dict[str, float]]:
+        """
+        Compute total ACD-MMKTv3.2 loss and individual loss components.
+
+        Args:
+            model_outputs: Output dictionary from ACDMMKTv3_2.forward().
+            targets: Binary correctness targets [B, L].
+            loss_mask: Active interaction validity mask [B, L].
+            n_q_all: Fold-specific training attempt counts N_q [num_questions].
+            d_q_all: Fold-specific empirical Bayes smoothed CTT error rates D_q in (0, 1) [num_questions].
+            q_seq: Question ID sequence [B, L].
+            stage: Optional stage override (1 or 2). Defaults to model_outputs["training_stage"].
+
+        Returns:
+            Tuple of (total_loss, metrics_dict).
+        """
+        logits = model_outputs["logits"]
+        device = logits.device
+        cur_stage = int(stage if stage is not None else model_outputs.get("training_stage", 1))
+        if cur_stage not in (1, 2):
+            raise ValueError(f"Unsupported stage '{cur_stage}' in ACDMMKTv3_2Loss. Expected 1 or 2.")
+
+        # 1. Primary Knowledge Tracing BCE Loss
+        l_bce = self.bce_loss_fn(logits, targets, loss_mask)
+
+        # 2. Stage-1 Interaction-Weighted CTT Difficulty Supervision L_D^(CTT-IW)
+        l_diff = torch.tensor(0.0, device=device)
+        beta_d_eff = self.beta_d_stage1 if cur_stage == 1 else 0.0
+        if beta_d_eff > 0.0:
+            if d_q_all is None:
+                raise ValueError("ACDMMKTv3_2Loss requires d_q_all when stage == 1 and beta_d_stage1 > 0.0.")
+            tmu_seq = model_outputs.get("clean_tilde_mu", model_outputs["tilde_mu"]).float()
+            lm = loss_mask.bool()
+            if lm.any() and (not torch.is_grad_enabled() or tmu_seq.requires_grad):
+                q_act = q_seq[lm].long()
+                n_act = n_q_all.to(q_act.device)[q_act].to(device).float()
+                d_act = d_q_all.to(q_act.device)[q_act].to(device).float()
+                omega_act = n_act / (n_act + self.kappa)
+                bce_i = F.binary_cross_entropy_with_logits(tmu_seq[lm], d_act, reduction="none")
+                p = d_act.clamp(min=1e-7, max=1.0 - 1e-7)
+                ent = -(p * torch.log(p) + (1.0 - p) * torch.log(1.0 - p))
+                l_diff = (omega_act * torch.clamp(bce_i - ent, min=0.0)).mean()
+
+        # 3. Multimodal Content Deviation Shrinkage (active in Stage 1; logged only in Stage 2)
+        l_sparse = torch.tensor(0.0, device=device)
+        clean_props = model_outputs.get("clean_item_props")
+        unique_q = model_outputs.get("unique_q")
+        if clean_props is not None and unique_q is not None and len(unique_q) > 0:
+            sparse_terms = []
+            for key in ("delta_mu_stem", "delta_mu_sol"):
+                term = clean_props.get(key)
+                if term is not None and (not torch.is_grad_enabled() or term.requires_grad or (term != 0).any()):
+                    sparse_terms.append(term.float().pow(2))
+            if len(sparse_terms) > 0:
+                l_sparse = sum(sparse_terms).mean()
+
+        lambda_sparse_eff = self.lambda_sparse if (cur_stage == 1 and l_sparse.requires_grad) else 0.0
+
+        # 4. Stage-2 Full-Q_train Residual Shrinkage L_eps = (1/|Q_train|) sum_{q in Q_train} eps_q^2
+        l_eps = torch.tensor(0.0, device=device)
+        lambda_eps_eff = self.lambda_epsilon if cur_stage == 2 else 0.0
+        if lambda_eps_eff > 0.0:
+            all_seen_eps = model_outputs.get("all_seen_epsilon_q")
+            if all_seen_eps is not None and all_seen_eps.numel() > 0:
+                if not torch.is_grad_enabled() or all_seen_eps.requires_grad:
+                    l_eps = all_seen_eps.float().pow(2).mean()
+            elif clean_props is not None and unique_q is not None and len(unique_q) > 0 and "epsilon_q" in clean_props:
+                eps_vals = clean_props["epsilon_q"].float()
+                seen_u = n_q_all.to(unique_q.device)[unique_q] > 0
+                if seen_u.any() and (not torch.is_grad_enabled() or eps_vals.requires_grad):
+                    l_eps = eps_vals[seen_u.to(eps_vals.device)].pow(2).mean()
+
+        total_loss = (
+            l_bce
+            + beta_d_eff * l_diff
+            + lambda_sparse_eff * l_sparse
+            + lambda_eps_eff * l_eps
+        )
+
+        metrics = {
+            "loss_total": float(total_loss.item()),
+            "loss_bce": float(l_bce.item()),
+            "loss_diff": float(l_diff.item()),
+            "loss_sparse": float(l_sparse.item()),
+            "loss_eps": float(l_eps.item()),
+        }
+        return total_loss, metrics
+
 

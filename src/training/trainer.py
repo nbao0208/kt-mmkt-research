@@ -39,7 +39,7 @@ class MGMMKTTrainer:
         max_grad_norm: float = 1.0,
         patience: int = 10,
         device: Optional[Union[str, torch.device]] = None,
-        save_dir: str = "outputs/checkpoints",
+        save_dir: str = "outputs/checkpoints/mg_mmkt/xes3g5m",
         model_cfg: Optional[Dict[str, Any]] = None,
         warmup_epochs: int = 2,
         eta_min: float = 1e-5,

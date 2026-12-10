@@ -227,7 +227,7 @@ def test_sota_baselines_forward_backward_and_causality(baseline_name):
 
 
 def test_existing_eedi_fold0_checkpoint_loads_strictly():
-    ckpt_path = "outputs/checkpoints/eedi/acd_mmkt_v3_full_5fold/acd_mmkt_v3_fold0/best_model.pt"
+    ckpt_path = "outputs/checkpoints/acd_mmkt_v3/eedi/acd_mmkt_v3_full_5fold/acd_mmkt_v3_fold0/best_model.pt"
     if not os.path.exists(ckpt_path):
         pytest.skip("Eedi Fold 0 checkpoint not present")
     from src.data.eedi_dataset import load_eedi_static_item_bank

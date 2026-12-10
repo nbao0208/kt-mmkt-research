@@ -241,7 +241,7 @@ def main():
     prev_m_img_s_ref = None
 
     for f in range(5):
-        ckpt_path = f"outputs/checkpoints/mg_mmkt_fold{f}/best_model.pt"
+        ckpt_path = f"outputs/checkpoints/mg_mmkt/xes3g5m/mg_mmkt_fold{f}/best_model.pt"
         if not os.path.exists(ckpt_path):
             logger.error(f"Checkpoint not found: {ckpt_path}")
             continue
@@ -289,9 +289,9 @@ def main():
     # 2. Evaluate Ablation Models on Fold 0
     ablation_results = {}
     ablation_targets = {
-        "ablation2_wo_solution": "outputs/checkpoints/mg_mmkt_ablation2/mg_mmkt_fold0/best_model.pt",
-        "ablation3_wo_visual": "outputs/checkpoints/mg_mmkt_ablation3/mg_mmkt_fold0/best_model.pt",
-        "ablation4_naive_concat": "outputs/checkpoints/mg_mmkt_ablation4/mg_mmkt_fold0/best_model.pt",
+        "ablation2_wo_solution": "outputs/checkpoints/mg_mmkt/xes3g5m/mg_mmkt_ablation2/mg_mmkt_fold0/best_model.pt",
+        "ablation3_wo_visual": "outputs/checkpoints/mg_mmkt/xes3g5m/mg_mmkt_ablation3/mg_mmkt_fold0/best_model.pt",
+        "ablation4_naive_concat": "outputs/checkpoints/mg_mmkt/xes3g5m/mg_mmkt_ablation4/mg_mmkt_fold0/best_model.pt",
     }
 
     for abl_key, ckpt_path in ablation_targets.items():
@@ -385,10 +385,10 @@ def main():
         return None
 
     summaries_5fold = {
-        "full_model": load_summary("outputs/reports/full_model/5fold_summary.json"),
-        "ablation2_wo_solution": load_summary("outputs/reports/mg_mmkt_ablation2/5fold_summary.json"),
-        "ablation3_wo_visual": load_summary("outputs/reports/mg_mmkt_ablation3/5fold_summary.json"),
-        "ablation4_naive_concat": load_summary("outputs/reports/mg_mmkt_ablation4/5fold_summary.json"),
+        "full_model": load_summary("outputs/reports/mg_mmkt/xes3g5m/full_model/5fold_summary.json"),
+        "ablation2_wo_solution": load_summary("outputs/reports/mg_mmkt/xes3g5m/mg_mmkt_ablation2/5fold_summary.json"),
+        "ablation3_wo_visual": load_summary("outputs/reports/mg_mmkt/xes3g5m/mg_mmkt_ablation3/5fold_summary.json"),
+        "ablation4_naive_concat": load_summary("outputs/reports/mg_mmkt/xes3g5m/mg_mmkt_ablation4/5fold_summary.json"),
     }
 
     # 5. Compile Final Comprehensive Evaluation Report
@@ -405,7 +405,7 @@ def main():
         "qualitative_evidence_samples": full_fold_results[0]["sample_evidence"],
     }
 
-    output_file = "outputs/reports/comprehensive_test_evaluation.json"
+    output_file = "outputs/reports/mg_mmkt/xes3g5m/comprehensive_test_evaluation.json"
     os.makedirs(os.path.dirname(output_file), exist_ok=True)
     with open(output_file, "w", encoding="utf-8") as f:
         json.dump(comprehensive_report, f, indent=2)

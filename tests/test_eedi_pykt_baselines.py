@@ -68,10 +68,10 @@ def test_eedi_pykt_configs_and_isolation():
     assert int(ds_cfg["max_seq_len"]) == 200
     assert ds_cfg["expected_eval_counts"] == {"unified": 124960, "public": 74276, "private": 50684}
 
-    paths = resolve_dataset_paths("eedi", dataset_cfg=ds_cfg, train_cfg=tr_cfg)
-    assert paths["checkpoint_dir"] == "outputs/checkpoints/eedi"
-    assert paths["output_report_dir"] == "outputs/reports/eedi"
-    assert paths["log_dir"] == "outputs/logs/eedi"
+    paths = resolve_dataset_paths("eedi", dataset_cfg=ds_cfg, train_cfg=tr_cfg, model_family="pykt_baselines")
+    assert paths["checkpoint_dir"] == "outputs/checkpoints/pykt_baselines/eedi"
+    assert paths["output_report_dir"] == "outputs/reports/pykt_baselines/eedi"
+    assert paths["log_dir"] == "outputs/logs/pykt_baselines/eedi"
     assert resolve_split_tag("eedi", "unified") == ""
     assert resolve_split_tag("eedi", "public") == "_public"
     assert resolve_split_tag("eedi", "private") == "_private"

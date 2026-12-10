@@ -1,20 +1,16 @@
 /**
- * Question, Knowledge Concept, Solution, and 4-Model Prediction Inspector Panel.
+ * Question, Knowledge Concept, Solution, and Multi-Model Prediction Inspector Panel.
  *
  * Renders complete pedagogical context for the selected step t:
- * - Step t 4-model comparison table (ACD-MMKTv3 vs. DKT, DKVMN, SAKT).
+ * - Step t multi-model comparison table (Active ACD model + Peer ACD models + DKT, DKVMN, SAKT).
  * - Full Knowledge Concept hierarchy & student's prior KC accuracy.
- * - Question stem, options, official answer, diagrams (with lightbox zoom).
+ * - Question stem, options, official answer, diagrams (with lightbox zoom & clickable [IMG_k] tags).
  * - Eedi post-response diagnostic observation (chosen option, misconception trap, confidence).
  * - XES3G5M bilingual (English + Chinese) display with async Ollama translation fallback.
  * - Complete step-by-step solution analysis (text + solution images on XES3G5M).
  */
 
 const QuestionPanel = (() => {
-  /**
-   * Wrap bare Eedi LaTeX expressions lacking `$...$` or `\(...\)` delimiters
-   * (e.g., option strings like `\frac{1}{8}` or `3\sqrt{2}`) into `$...$` before escaping.
-   */
   function formatMathText(text) {
     if (text === null || text === undefined) return "";
     const raw = String(text);
@@ -33,30 +29,43 @@ const QuestionPanel = (() => {
     return escapeHtml(wrapped);
   }
 
-  function formatInlineWithXesImages(text, imageUrls, imgFiles) {
+  function formatInlineWithXesImages(text, imageUrls, imgFiles, qid, labelPrefix = "Diagram") {
     let html = escapeHtml(text || "");
     if (!imageUrls || imageUrls.length === 0) return html;
     html = html.replace(/\[IMG_(\d+)\]/g, (_, idxStr) => {
       const idx = Number(idxStr);
       const url = imageUrls[idx] || imageUrls[0];
       const fname = (imgFiles && imgFiles[idx]) || `img_${idx}`;
-      return `<span class="tag tag-blue mono" style="margin:0 3px;">[IMG_${idx}: ${escapeHtml(fname)}]</span>`;
+      return `<button type="button" class="tag tag-blue mono img-tag-btn" data-zoom-url="${escapeHtml(url)}" data-zoom-title="XES3G5M ${labelPrefix} Q_${qid} [IMG_${idx}]" style="margin:0 3px;">[IMG_${idx}: ${escapeHtml(fname)}]</button>`;
     });
     return html;
   }
 
-  function renderModelComparisonTable(tier1) {
+  function renderModelComparisonTable(tier1, activeModel) {
     const preds = tier1.baseline_preds || {};
     const r = tier1.ground_truth;
-    const rows = ["acd_mmkt_v3", "dkt", "dkvmn", "sakt"].map((mKey) => {
-      const meta = MODEL_META[mKey];
+
+    // Order: active ACD model first, then any loaded peer ACD models, then DKT/DKVMN/SAKT
+    const peerAcd = ACD_MODEL_KEYS.filter(
+      (k) => k !== activeModel && preds[k] !== undefined
+    );
+    const orderedKeys = [activeModel, ...peerAcd, ...BASELINE_MODEL_KEYS];
+
+    const rows = orderedKeys.map((mKey) => {
+      const meta = MODEL_META[mKey] || { name: mKey, color: "#64748b" };
+      const isActive = mKey === activeModel;
+      const isAcd = ACD_MODEL_KEYS.includes(mKey);
       const p = preds[mKey];
-      const isAcd = mKey === "acd_mmkt_v3";
+
       if (p === null || p === undefined) {
         return `
-          <tr class="${isAcd ? "row-acd" : ""}">
-            <td><span class="legend-inline-dot" style="background:${meta.color}"></span><b>${meta.name}</b></td>
-            <td class="mono">${isAcd ? fmtNum(tier1.p_hat_live, 4) : "—"}</td>
+          <tr class="${isActive ? "row-acd" : ""}">
+            <td>
+              <span class="legend-inline-dot" style="background:${meta.color}"></span>
+              <b>${escapeHtml(meta.name)}</b>
+              ${isActive ? '<span class="tag tag-blue" style="margin-left:4px;font-size:9.5px;padding:0 5px;">Active</span>' : ""}
+            </td>
+            <td class="mono">${isActive ? fmtNum(tier1.p_hat_live, 4) : "—"}</td>
             <td class="mono muted">—</td>
             <td><span class="tag tag-neutral">${isAcd ? "t=0 prior" : "Not eval (t=0)"}</span></td>
           </tr>
@@ -66,8 +75,12 @@ const QuestionPanel = (() => {
       const correct = predLabel === r;
       const absErr = Math.abs(r - p);
       return `
-        <tr class="${isAcd ? "row-acd" : ""}">
-          <td><span class="legend-inline-dot" style="background:${meta.color}"></span><b>${meta.name}</b></td>
+        <tr class="${isActive ? "row-acd" : ""}">
+          <td>
+            <span class="legend-inline-dot" style="background:${meta.color}"></span>
+            <b>${escapeHtml(meta.name)}</b>
+            ${isActive ? '<span class="tag tag-blue" style="margin-left:4px;font-size:9.5px;padding:0 5px;">Active</span>' : ""}
+          </td>
           <td class="mono"><b>${fmtNum(p, 4)}</b></td>
           <td class="mono">${fmtNum(absErr, 4)}</td>
           <td>
@@ -136,7 +149,7 @@ const QuestionPanel = (() => {
     `;
   }
 
-  function renderEediQuestionBody(q, onOpenLightbox) {
+  function renderEediQuestionBody(q) {
     const diag = q.student_response_diag || null;
     const optsHtml = (q.options || [])
       .map((opt) => {
@@ -236,7 +249,7 @@ const QuestionPanel = (() => {
     const stemEnBlock = showEn
       ? `<div><span class="lang-badge">EN</span>${
           q.stem_text_en
-            ? formatInlineWithXesImages(q.stem_text_en, q.stem_image_urls, q.stem_image_files)
+            ? formatInlineWithXesImages(q.stem_text_en, q.stem_image_urls, q.stem_image_files, q.qid, "Stem Diagram")
             : '<span class="muted"><i>English translation loading...</i></span>'
         }</div>`
       : "";
@@ -244,7 +257,9 @@ const QuestionPanel = (() => {
       ? `<div><span class="lang-badge">ZH</span>${formatInlineWithXesImages(
           q.stem_text_zh,
           q.stem_image_urls,
-          q.stem_image_files
+          q.stem_image_files,
+          q.qid,
+          "Stem Diagram"
         )}</div>`
       : "";
 
@@ -278,7 +293,7 @@ const QuestionPanel = (() => {
     const solEnBlock = showEn
       ? `<div><span class="lang-badge">EN</span>${
           q.solution_steps_en
-            ? formatInlineWithXesImages(q.solution_steps_en, q.solution_image_urls, q.solution_image_files)
+            ? formatInlineWithXesImages(q.solution_steps_en, q.solution_image_urls, q.solution_image_files, q.qid, "Solution Diagram")
             : '<span class="muted"><i>English solution translation loading...</i></span>'
         }</div>`
       : "";
@@ -286,7 +301,9 @@ const QuestionPanel = (() => {
       ? `<div><span class="lang-badge">ZH</span>${formatInlineWithXesImages(
           q.solution_steps_zh,
           q.solution_image_urls,
-          q.solution_image_files
+          q.solution_image_files,
+          q.qid,
+          "Solution Diagram"
         )}</div>`
       : "";
 
@@ -336,6 +353,7 @@ const QuestionPanel = (() => {
 
   function render({
     dataset,
+    activeModel = "acd_mmkt_v3",
     evidence,
     langMode = "bilingual",
     translationState = "idle",
@@ -367,15 +385,14 @@ const QuestionPanel = (() => {
 
     const bodyHtml = `
       <div class="panel-body">
-        ${renderModelComparisonTable(t1)}
+        ${renderModelComparisonTable(t1, activeModel)}
         ${renderKcSection(q, dataset)}
-        ${dataset === "eedi" ? renderEediQuestionBody(q, onOpenLightbox) : renderXesQuestionBody(q, langMode, translationState)}
+        ${dataset === "eedi" ? renderEediQuestionBody(q) : renderXesQuestionBody(q, langMode, translationState)}
       </div>
     `;
 
     container.innerHTML = headerHtml + bodyHtml;
 
-    // Bind interactive controls
     container.querySelectorAll("[data-lang-mode]").forEach((btn) => {
       btn.addEventListener("click", () => onChangeLangMode && onChangeLangMode(btn.dataset.langMode));
     });

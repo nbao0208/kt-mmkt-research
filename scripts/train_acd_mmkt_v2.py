@@ -100,7 +100,7 @@ def main():
     test_batch_size = train_cfg.get("test_batch_size", 128)
     lr = args.lr if args.lr is not None else float(train_cfg.get("lr", 1e-3))
     seed = args.seed if args.seed is not None else train_cfg.get("seed", 42)
-    save_dir = args.save_dir if args.save_dir is not None else train_cfg.get("save_dir", f"outputs/checkpoints/acd_mmkt_v2_fold{val_fold}")
+    save_dir = args.save_dir if args.save_dir is not None else train_cfg.get("save_dir", f"outputs/checkpoints/acd_mmkt_v2/xes3g5m/acd_mmkt_v2_fold{val_fold}")
     num_workers = args.num_workers if args.num_workers is not None else train_cfg.get("num_workers", 0)
     precision = args.precision if args.precision is not None else train_cfg.get("precision", "fp32")
     grad_accum_steps = args.grad_accum_steps if args.grad_accum_steps is not None else train_cfg.get("grad_accum_steps", 1)

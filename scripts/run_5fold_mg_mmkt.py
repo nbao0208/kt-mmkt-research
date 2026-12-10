@@ -18,7 +18,7 @@ Usage:
     conda run -n kt-research-env python scripts/run_5fold_mg_mmkt.py --dual-gpu --num-epochs 30
 
     # Evaluate existing checkpoints
-    conda run -n kt-research-env python scripts/run_5fold_mg_mmkt.py --eval-only --save-base-dir outputs/checkpoints
+    conda run -n kt-research-env python scripts/run_5fold_mg_mmkt.py --eval-only --save-base-dir outputs/checkpoints/mg_mmkt/xes3g5m
 """
 
 import argparse
@@ -54,8 +54,8 @@ def parse_args():
     parser.add_argument("--lr", type=float, default=None, help="Learning rate")
     parser.add_argument("--device", type=str, default="auto", help="Compute device ('cuda', 'cuda:0', 'cuda:1', 'mps', 'cpu', or 'auto')")
     parser.add_argument("--dual-gpu", action="store_true", help="Enable Asynchronous Dual-GPU scheduling (cuda:0 folds 0,1,2 + cuda:1 folds 3,4)")
-    parser.add_argument("--save-base-dir", type=str, default="outputs/checkpoints", help="Base directory for fold checkpoints")
-    parser.add_argument("--output-report-dir", type=str, default="outputs/reports", help="Directory for summary reports")
+    parser.add_argument("--save-base-dir", type=str, default="outputs/checkpoints/mg_mmkt/xes3g5m", help="Base directory for fold checkpoints")
+    parser.add_argument("--output-report-dir", type=str, default="outputs/reports/mg_mmkt/xes3g5m", help="Directory for summary reports")
     parser.add_argument("--eval-only", action="store_true", help="Only evaluate existing fold checkpoints without re-training")
     parser.add_argument("--num-workers", type=int, default=None, help="Number of DataLoader workers (default: from config or 0)")
     parser.add_argument("--worker-only", action="store_true", help="Internal flag: worker only executes assigned folds without synthesizing summary reports")

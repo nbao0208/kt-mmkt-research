@@ -7,7 +7,7 @@ Performs:
 3. First-order Explainability extraction: Modality Attribution and Historical Evidence Top-K.
 
 Usage:
-    conda run -n kt-research-env python scripts/evaluate_mg_mmkt.py --checkpoint outputs/checkpoints/mg_mmkt_fold0/best_model.pt
+    conda run -n kt-research-env python scripts/evaluate_mg_mmkt.py --checkpoint outputs/checkpoints/mg_mmkt/xes3g5m/mg_mmkt_fold0/best_model.pt
 """
 
 import argparse

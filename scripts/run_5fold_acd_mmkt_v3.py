@@ -18,7 +18,7 @@ Usage:
     conda run -n kt-research-env python scripts/run_5fold_acd_mmkt_v3.py --num-epochs 50
 
     # Evaluate existing checkpoints and build ensemble
-    conda run -n kt-research-env python scripts/run_5fold_acd_mmkt_v3.py --eval-only --checkpoint-dir outputs/checkpoints
+    conda run -n kt-research-env python scripts/run_5fold_acd_mmkt_v3.py --eval-only --checkpoint-dir outputs/checkpoints/acd_mmkt_v3/xes3g5m
 """
 
 import argparse
@@ -164,8 +164,9 @@ def parse_args():
 
 
 def load_real_benchmarks_from_reports(
-    base_reports_dir: str = "outputs/reports",
+    base_reports_dir: str = "outputs/reports/acd_mmkt_v3/xes3g5m",
     split_tag: str = "",
+    dataset_key: str = "xes3g5m",
 ) -> Dict[str, Dict[str, Any]]:
     """
     Load empirical 5-fold evaluation AUCs from real benchmark reports on disk.
@@ -183,9 +184,14 @@ def load_real_benchmarks_from_reports(
         }
     """
     benchmarks: Dict[str, Dict[str, Any]] = {}
+    reports_root = "outputs/reports"
 
     # 1. pyKT baselines (DKT, DKVMN, SAKT)
-    pykt_path = os.path.join(base_reports_dir, f"pykt_baselines_comprehensive_evaluation{split_tag}.json")
+    pykt_path = os.path.join(
+        reports_root, "pykt_baselines", dataset_key, f"pykt_baselines_comprehensive_evaluation{split_tag}.json"
+    )
+    if not os.path.exists(pykt_path):
+        pykt_path = os.path.join(base_reports_dir, f"pykt_baselines_comprehensive_evaluation{split_tag}.json")
     if os.path.exists(pykt_path):
         try:
             with open(pykt_path, "r", encoding="utf-8") as f:
@@ -201,9 +207,11 @@ def load_real_benchmarks_from_reports(
             print(f"[Warning] Failed to parse pykt benchmark report {pykt_path}: {e}")
 
     # 2. MG-MMKT (v1)
-    mg_v1_path = os.path.join(base_reports_dir, "full_model", "5fold_summary.json")
+    mg_v1_path = os.path.join(reports_root, "mg_mmkt", dataset_key, "full_model", "5fold_summary.json")
     if not os.path.exists(mg_v1_path):
-        mg_v1_path = os.path.join(base_reports_dir, "comprehensive_test_evaluation.json")
+        mg_v1_path = os.path.join(reports_root, "mg_mmkt", dataset_key, "comprehensive_test_evaluation.json")
+    if not os.path.exists(mg_v1_path):
+        mg_v1_path = os.path.join(base_reports_dir, "full_model", "5fold_summary.json")
     if os.path.exists(mg_v1_path):
         try:
             with open(mg_v1_path, "r", encoding="utf-8") as f:
@@ -239,7 +247,9 @@ def load_real_benchmarks_from_reports(
             print(f"[Warning] Failed to parse MG-MMKT v1 report {mg_v1_path}: {e}")
 
     # 3. MG-MMKTv2
-    mg_v2_path = os.path.join(base_reports_dir, "v2_full_5fold", "mg_mmkt_v2_5fold_summary.json")
+    mg_v2_path = os.path.join(reports_root, "mg_mmkt_v2", dataset_key, "v2_full_5fold", "mg_mmkt_v2_5fold_summary.json")
+    if not os.path.exists(mg_v2_path):
+        mg_v2_path = os.path.join(base_reports_dir, "v2_full_5fold", "mg_mmkt_v2_5fold_summary.json")
     if os.path.exists(mg_v2_path):
         try:
             with open(mg_v2_path, "r", encoding="utf-8") as f:
@@ -755,6 +765,7 @@ def main():
     benchmarks = load_real_benchmarks_from_reports(
         base_reports_dir=args.output_report_dir,
         split_tag=report_split_tag,
+        dataset_key=dataset_key,
     )
 
     stat_tests = {}

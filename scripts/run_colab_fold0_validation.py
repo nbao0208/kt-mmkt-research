@@ -6,7 +6,7 @@ and/or XES3G5M (Suites 1-5) and synthesizes all results (including Student-Clust
 Paired Bootstrap, DeLong, Holm-Bonferroni, stratified slices, psychometric correlations,
 monotonicity checks, linear probes, and adversarial attention audits) into a single
 self-contained Markdown report:
-    outputs/reports/acd_mmkt_v3_colab_fold0_validation_results.md
+    outputs/reports/acd_mmkt_v3/acd_mmkt_v3_colab_fold0_validation_results.md
 
 Supports:
 - --priority core|full (run the decisive core subset or exhaustive full matrix)
@@ -650,7 +650,7 @@ def _run_extra_eval_hooks(
     """Run optional targeted diagnostics requested by spec.extra_eval."""
     extras: Dict[str, Any] = {}
     if "psychometric" in spec.extra_eval:
-        irt_path = os.path.join("outputs/reports/local_validation", f"{dataset_key}_fold0_offline_2pl_irt.pt")
+        irt_path = os.path.join("outputs/reports/acd_mmkt_v3/local_validation", f"{dataset_key}_fold0_offline_2pl_irt.pt")
         irt = fit_offline_2pl_irt_fold0_train(dataset_key, data_dir, int(static_bank["modality_masks"].size(0)), irt_path, device)
         model.precompute_item_bank_cache(mu_prior.to(device), chunk_size=256)
         props = model.cached_item_properties
@@ -802,7 +802,7 @@ def execute_single_experiment(
             batch_size=batch_size, test_batch_size=test_batch_size, p_drop=0.0, num_workers=num_workers,
         )
         aux = load_acd_v3_fold_metadata(data_dir, val_fold=0, num_questions=num_questions)
-        ckpt_root = "outputs/checkpoints/eedi" if dataset_key == "eedi" else "outputs/checkpoints"
+        ckpt_root = f"outputs/checkpoints/acd_mmkt_v3/{dataset_key}"
         f0_ckpt = os.path.join(ckpt_root, "acd_mmkt_v3_full_5fold/acd_mmkt_v3_fold0/best_model.pt")
         f0_model, _ = load_trained_acd_v3(f0_ckpt, static_bank, device)
         adv_res = _run_adversarial_attention_audit(f0_model, test_loader, aux["mu_concept_prior"], device)
@@ -949,7 +949,7 @@ def execute_single_experiment(
 
     b_q_irt_tensor = None
     if tr_merged.get("diff_weight_mode") == "irt_target_mse":
-        irt_path = os.path.join("outputs/reports/local_validation", f"{dataset_key}_fold0_offline_2pl_irt.pt")
+        irt_path = os.path.join("outputs/reports/acd_mmkt_v3/local_validation", f"{dataset_key}_fold0_offline_2pl_irt.pt")
         irt_fit = fit_offline_2pl_irt_fold0_train(dataset_key, data_dir, num_questions, irt_path, device)
         b_q_irt_tensor = irt_fit["b_q_irt"]
 
@@ -1182,8 +1182,8 @@ def reaudit_existing_experiment(
 def synthesize_colab_markdown_report(
     datasets: List[str],
     out_root: str,
-    report_md_path: str = "outputs/reports/acd_mmkt_v3_colab_fold0_validation_results.md",
-    report_json_path: str = "outputs/reports/acd_mmkt_v3_colab_fold0_validation_results.json",
+    report_md_path: str = "outputs/reports/acd_mmkt_v3/acd_mmkt_v3_colab_fold0_validation_results.md",
+    report_json_path: str = "outputs/reports/acd_mmkt_v3/acd_mmkt_v3_colab_fold0_validation_results.json",
 ) -> None:
     """
     Aggregate all completed Fold-0 Colab experiments, run Student-Clustered Bootstrap
@@ -1200,7 +1200,7 @@ def synthesize_colab_markdown_report(
 
     for ds in datasets:
         data_dir = "data/processed/Eedi" if ds == "eedi" else "data/processed/XES3G5M"
-        ckpt_root = "outputs/checkpoints/eedi" if ds == "eedi" else "outputs/checkpoints"
+        ckpt_root = f"outputs/checkpoints/acd_mmkt_v3/{ds}"
         ctx = build_aligned_test_context(ds, data_dir)
         targets = ctx["targets"]
         student_idx = ctx["student_index"]
@@ -1339,7 +1339,7 @@ def parse_args():
     parser.add_argument("--reaudit-hooks", type=str, default=None, help="Comma-separated subset of extra_eval hooks for --reaudit-only (e.g. monotonicity,stress_test).")
     parser.add_argument("--profile", type=str, default="colab_t4")
     parser.add_argument("--num-epochs", type=int, default=None)
-    parser.add_argument("--out-root", type=str, default="outputs/checkpoints/colab_fold0_validation")
+    parser.add_argument("--out-root", type=str, default="outputs/checkpoints/acd_mmkt_v3/colab_fold0_validation")
     parser.add_argument("--drive-backup-dir", type=str, default=None)
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
@@ -1419,7 +1419,7 @@ def main():
         synthesize_colab_markdown_report(datasets=datasets, out_root=args.out_root)
         if args.drive_backup_dir:
             for fname in ("acd_mmkt_v3_colab_fold0_validation_results.md", "acd_mmkt_v3_colab_fold0_validation_results.json"):
-                src = os.path.join("outputs/reports", fname)
+                src = os.path.join("outputs/reports/acd_mmkt_v3", fname)
                 if os.path.exists(src):
                     shutil.copy2(src, os.path.join(args.drive_backup_dir, fname))
 

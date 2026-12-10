@@ -183,6 +183,7 @@ def main():
         dataset_cfg=dataset_cfg,
         train_cfg=train_cfg,
         checkpoint_dir=args.save_dir,
+        model_family="pykt_baselines",
     )
     train_cfg["save_dir"] = paths["checkpoint_dir"]
 
@@ -198,8 +199,8 @@ def main():
     seed = int(args.seed) if args.seed is not None else int(train_cfg.get("seed", 42))
     set_seed(seed)
 
-    # Configure log file in dataset-isolated logs directory
-    log_dir = paths["log_dir"]
+    # Configure log file in model- and dataset-isolated logs directory
+    log_dir = os.path.join(paths["log_dir"], args.model)
     os.makedirs(log_dir, exist_ok=True)
     log_file = os.path.join(log_dir, f"train_{args.model}.log")
     logger = get_logger(f"TrainPyKT_{args.model.upper()}", log_file=log_file)

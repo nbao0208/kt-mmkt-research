@@ -41,7 +41,7 @@ class MGMMKTv2Trainer:
         lambda_priv: float = 0.10,
         lambda_gate: float = 0.05,
         device: Optional[Union[str, torch.device]] = None,
-        save_dir: str = "outputs/checkpoints",
+        save_dir: str = "outputs/checkpoints/mg_mmkt_v2/xes3g5m",
         model_cfg: Optional[Dict[str, Any]] = None,
         warmup_epochs: int = 2,
         eta_min: float = 1e-5,

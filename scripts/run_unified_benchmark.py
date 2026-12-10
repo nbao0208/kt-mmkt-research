@@ -8,7 +8,7 @@ Executes:
 4. Comprehensive multi-dimensional stratified evaluation on 5-fold ensembles.
 5. Paired statistical significance testing (paired t-test, Wilcoxon, DeLong with Holm-Bonferroni, Cluster Bootstrap).
 6. Model interpretability and psychometric parameter synthesis.
-7. Serialization of outputs/reports/comprehensive_kt_mmkt_benchmark.json and outputs/reports/Comprehensive_KT_MMKT_Benchmark_Report.md.
+7. Serialization of outputs/reports/benchmarks/xes3g5m/comprehensive_kt_mmkt_benchmark.json and outputs/reports/benchmarks/xes3g5m/Comprehensive_KT_MMKT_Benchmark_Report.md.
 """
 
 import os
@@ -40,12 +40,14 @@ def load_model_predictions(model_key: str) -> List[np.ndarray]:
     meta = MODEL_REGISTRY[model_key]
     preds_list = []
     for f in range(5):
-        if model_key in ["dkt", "dkvmn", "sakt", "mg_mmkt"]:
-            p = f"outputs/checkpoints/{model_key}_fold{f}/test_preds.npy"
+        if model_key in ["dkt", "dkvmn", "sakt"]:
+            p = f"outputs/checkpoints/pykt_baselines/xes3g5m/{model_key}/{model_key}_fold{f}/test_preds.npy"
+        elif model_key == "mg_mmkt":
+            p = f"outputs/checkpoints/mg_mmkt/xes3g5m/mg_mmkt_fold{f}/test_preds.npy"
         elif model_key == "mg_mmkt_v2":
-            p = f"outputs/checkpoints/v2_full_5fold/mg_mmkt_v2_fold{f}/test_preds.npy"
+            p = f"outputs/checkpoints/mg_mmkt_v2/xes3g5m/v2_full_5fold/mg_mmkt_v2_fold{f}/test_preds.npy"
         elif model_key == "acd_mmkt_v3":
-            p = f"outputs/checkpoints/acd_mmkt_v3_full_5fold/acd_mmkt_v3_fold{f}/test_predictions.npy"
+            p = f"outputs/checkpoints/acd_mmkt_v3/xes3g5m/acd_mmkt_v3_full_5fold/acd_mmkt_v3_fold{f}/test_predictions.npy"
         else:
             raise ValueError(f"Unknown model key {model_key}")
 
@@ -199,19 +201,19 @@ def main():
     explainability_data = {}
 
     # MG-MMKT
-    with open("outputs/reports/comprehensive_test_evaluation.json") as f:
+    with open("outputs/reports/mg_mmkt/xes3g5m/comprehensive_test_evaluation.json") as f:
         mg_full = json.load(f)
         explainability_data["mg_mmkt"] = {
             "modality_attribution": mg_full.get("full_model_modality_attribution_stats", {}),
         }
 
     # MG-MMKTv2
-    with open("outputs/reports/v2_full_5fold/comprehensive_v2_evaluation.json") as f:
+    with open("outputs/reports/mg_mmkt_v2/xes3g5m/v2_full_5fold/comprehensive_v2_evaluation.json") as f:
         v2_full = json.load(f)
         explainability_data["mg_mmkt_v2"] = v2_full.get("explainability", {})
 
     # ACD-MMKTv3
-    with open("outputs/reports/eval_acd_mmkt_v3_full.json") as f:
+    with open("outputs/reports/acd_mmkt_v3/xes3g5m/eval_acd_mmkt_v3_full.json") as f:
         v3_full = json.load(f)
         explainability_data["acd_mmkt_v3"] = {
             "decision_faithfulness_pct": v3_full.get("global_metrics", {}).get("decision_faithfulness_pct"),
@@ -239,13 +241,14 @@ def main():
         "explainability_and_psychometrics": explainability_data,
     }
 
-    out_json_path = "outputs/reports/comprehensive_kt_mmkt_benchmark.json"
+    out_json_path = "outputs/reports/benchmarks/xes3g5m/comprehensive_kt_mmkt_benchmark.json"
+    os.makedirs(os.path.dirname(out_json_path), exist_ok=True)
     with open(out_json_path, "w", encoding="utf-8") as f:
         json.dump(benchmark_json, f, indent=2)
     logger.info(f"Saved complete benchmark JSON to: {out_json_path}")
 
     # 7. Generate Comprehensive Markdown Report
-    out_md_path = "outputs/reports/Comprehensive_KT_MMKT_Benchmark_Report.md"
+    out_md_path = "outputs/reports/benchmarks/xes3g5m/Comprehensive_KT_MMKT_Benchmark_Report.md"
     generate_comprehensive_markdown_report(benchmark_json, out_md_path)
     logger.info(f"Saved complete benchmark Markdown report to: {out_md_path}")
     logger.info("================================================================================")

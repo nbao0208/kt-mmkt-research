@@ -1,14 +1,16 @@
 /**
- * ACD-MMKTv3 Four-Tier Quantitative Evidence Visualization Suite.
+ * ACD-MMKT v3 / v3.1 Four-Tier Quantitative Evidence Visualization Suite.
  *
  * Renders all four tiers of E_t for step t:
- * - Tier 1: Live 2PL-IRT Item Characteristic Curve (ICC) SVG with baseline comparison ticks.
- * - Tier 2: Additive Difficulty Anatomy Waterfall SVG + probability comparison vs empirical D_q.
- * - Tier 3: Cognitive Gate, Bipolar Signed Visual Load Meter, Interactive 7x7 Canvas Patch
- *           Heatmap (with bi-directional token-to-patch alignment & letterbox hatching),
- *           inline token attention maps (beta_txt_q, beta_txt_s), and Top-K bars.
- * - Tier 4: Full Causal History Attention Distribution SVG + Ebbinghaus decay readout +
- *           clickable Top-8 influential past interaction cards.
+ * - Peer Model Delta Strip (v3 vs v3.1) + Markdown/JSON Export.
+ * - Tier 1: Live 2PL-IRT Item Characteristic Curve (ICC) with offline b_q^IRT reference,
+ *           a_IRT readout, and interactive Counterfactual Monotonicity & Missing-Image Probe.
+ * - Tier 2: Dynamic 3-term LLTM (v3) or 4-term LLTM-R (v3.1 with epsilon_q) Waterfall.
+ * - Tier 3: Cognitive Gate (lambda_q), Solution Visual Gate (gate_s), Signed Visual Load,
+ *           Interactive 7x7 Cross-Modal Patch Heatmap (bidirectional Patch <-> Token),
+ *           and XES3G5M compound-word Chinese-to-English Hover & Inline Glosses.
+ * - Tier 4: Per-Head (Mean / H1..H4) Causal History Attention Chart, Ebbinghaus decay table,
+ *           pairwise elapsed time formatting, and clickable Top-8 historical interactions.
  */
 
 const EvidenceCharts = (() => {
@@ -24,12 +26,12 @@ const EvidenceCharts = (() => {
   }
 
   // ------------------------------------------------------------------
-  // Tier 1: 2PL-IRT Item Characteristic Curve (ICC)
+  // Tier 1: 2PL-IRT Item Characteristic Curve (ICC) + Offline b_q^IRT
   // ------------------------------------------------------------------
-  function renderTier1Icc(host, t1) {
+  function renderTier1Icc(host, t1, activeColor) {
     const width = Math.max(360, host.clientWidth || 480);
-    const height = 195;
-    const padL = 44, padR = 18, padT = 16, padB = 28;
+    const height = 198;
+    const padL = 44, padR = 18, padT = 16, padB = 30;
     const plotW = width - padL - padR;
     const plotH = height - padT - padB;
 
@@ -37,9 +39,16 @@ const EvidenceCharts = (() => {
     const tildeMu = t1.tilde_mu;
     const a = Math.max(0.05, t1.a_disc);
     const pHat = t1.p_hat_live;
+    const bIrt = t1.b_q_irt;
 
-    const center = 0.5 * (thetaU + tildeMu);
-    const halfSpan = Math.max(3.2, Math.abs(thetaU - tildeMu) * 0.85 + 1.8);
+    let minAnchor = Math.min(thetaU, tildeMu);
+    let maxAnchor = Math.max(thetaU, tildeMu);
+    if (bIrt !== null && bIrt !== undefined) {
+      minAnchor = Math.min(minAnchor, bIrt);
+      maxAnchor = Math.max(maxAnchor, bIrt);
+    }
+    const center = 0.5 * (minAnchor + maxAnchor);
+    const halfSpan = Math.max(3.2, (maxAnchor - minAnchor) * 0.65 + 1.8);
     const xMin = center - halfSpan;
     const xMax = center + halfSpan;
     const xMap = (th) => padL + ((th - xMin) / (xMax - xMin)) * plotW;
@@ -49,7 +58,6 @@ const EvidenceCharts = (() => {
     host.innerHTML = "";
     const svg = svgEl("svg", { viewBox: `0 0 ${width} ${height}`, height }, host);
 
-    // Probability gridlines
     [0.0, 0.25, 0.5, 0.75, 1.0].forEach((pv) => {
       const yy = yMap(pv);
       svgEl("line", {
@@ -64,7 +72,6 @@ const EvidenceCharts = (() => {
       lbl.textContent = pv.toFixed(2);
     });
 
-    // Draw ICC curve
     let dCurve = "";
     const steps = 90;
     for (let i = 0; i <= steps; i++) {
@@ -74,9 +81,28 @@ const EvidenceCharts = (() => {
       const py = yMap(p).toFixed(1);
       dCurve += `${i === 0 ? "M" : "L"}${px},${py} `;
     }
-    svgEl("path", { d: dCurve.trim(), fill: "none", stroke: "#2563eb", "stroke-width": 2.4 }, svg);
+    svgEl("path", { d: dCurve.trim(), fill: "none", stroke: activeColor, "stroke-width": 2.4 }, svg);
 
-    // Difficulty vertical line (mu_tilde)
+    // Offline Fold-0 2PL-IRT reference difficulty b_q^IRT (amber diamond on p=0.5)
+    if (bIrt !== null && bIrt !== undefined) {
+      const xB = xMap(bIrt);
+      const yMid = yMap(0.5);
+      svgEl("line", {
+        x1: xB, x2: xB, y1: padT + 8, y2: padT + plotH,
+        stroke: "#d97706", "stroke-width": 1.2, "stroke-dasharray": "2 2", "stroke-opacity": 0.8,
+      }, svg);
+      svgEl("polygon", {
+        points: `${xB},${yMid - 5} ${xB + 5},${yMid} ${xB},${yMid + 5} ${xB - 5},${yMid}`,
+        fill: "#f59e0b", stroke: "#78350f", "stroke-width": 1,
+      }, svg);
+      const bLbl = svgEl("text", {
+        x: xB, y: padT + 9, "text-anchor": "middle",
+        fill: "#b45309", "font-size": "9.5", "font-weight": "700", "font-family": "var(--font-mono)",
+      }, svg);
+      bLbl.textContent = `b_IRT=${fmtNum(bIrt, 2)}`;
+    }
+
+    // Model difficulty vertical line (tilde_mu)
     const xMu = xMap(tildeMu);
     svgEl("line", {
       x1: xMu, x2: xMu, y1: padT, y2: padT + plotH,
@@ -94,14 +120,13 @@ const EvidenceCharts = (() => {
     const yTh = yMap(pHat);
     svgEl("line", {
       x1: xTh, x2: xTh, y1: yTh, y2: padT + plotH,
-      stroke: "#2563eb", "stroke-width": 1.4, "stroke-dasharray": "3 2",
+      stroke: activeColor, "stroke-width": 1.4, "stroke-dasharray": "3 2",
     }, svg);
     svgEl("line", {
       x1: padL, x2: xTh, y1: yTh, y2: yTh,
-      stroke: "#2563eb", "stroke-width": 1.1, "stroke-dasharray": "2 2",
+      stroke: activeColor, "stroke-width": 1.1, "stroke-dasharray": "2 2",
     }, svg);
 
-    // Delta_gap double-arrow indicator at p = 0.5
     const gapColor = t1.delta_gap >= 0 ? "#059669" : "#dc2626";
     if (Math.abs(xTh - xMu) > 8) {
       svgEl("line", {
@@ -116,20 +141,19 @@ const EvidenceCharts = (() => {
       gLbl.textContent = `Δ=${fmtNum(t1.delta_gap, 2, true)}`;
     }
 
-    // Operating point
     svgEl("circle", {
       cx: xTh, cy: yTh, r: 5.5,
-      fill: "#2563eb", stroke: "#fff", "stroke-width": 1.8,
+      fill: activeColor, stroke: "#fff", "stroke-width": 1.8,
     }, svg);
     const thLbl = svgEl("text", {
-      x: xTh, y: padT + plotH + 24, "text-anchor": "middle",
-      fill: "#2563eb", "font-size": "10", "font-weight": "700", "font-family": "var(--font-mono)",
+      x: xTh, y: padT + plotH + 25, "text-anchor": "middle",
+      fill: activeColor, "font-size": "10", "font-weight": "700", "font-family": "var(--font-mono)",
     }, svg);
     thLbl.textContent = `θ=${fmtNum(thetaU, 2)}`;
 
-    // Baseline horizontal reference ticks on left axis (with vertical de-collision)
+    // Baseline horizontal reference ticks on left axis
     const preds = t1.baseline_preds || {};
-    const baseTicks = ["dkt", "dkvmn", "sakt"]
+    const baseTicks = BASELINE_MODEL_KEYS
       .filter((mKey) => preds[mKey] !== null && preds[mKey] !== undefined)
       .map((mKey) => ({ mKey, pv: preds[mKey], yRaw: yMap(preds[mKey]), yLbl: yMap(preds[mKey]) }))
       .sort((a, b) => a.yRaw - b.yRaw);
@@ -153,11 +177,116 @@ const EvidenceCharts = (() => {
   }
 
   // ------------------------------------------------------------------
-  // Tier 2: Additive Difficulty Decomposition Waterfall
+  // Counterfactual Monotonicity & Missing-Image Probe Renderer
   // ------------------------------------------------------------------
-  function renderTier2Waterfall(host, t2, hasStemImg) {
+  function renderCounterfactualResult(host, cfData, activeColor) {
+    if (!host || !cfData) return;
+    const sw = cfData.difficulty_sweep;
+    const ni = cfData.missing_image_ablation;
+    const rows = sw.rows || [];
+
+    const maxDth = sw.max_abs_delta_theta;
+    const exactZero = maxDth < 1e-6;
+    const monoBadge = sw.monotonic_pass_all
+      ? '<span class="tag tag-emerald">Strict Monotonicity Verified (∂p̂/∂μ̃ &lt; 0)</span>'
+      : '<span class="tag tag-red">Monotonicity Violation Detected</span>';
+    const decoupleBadge = exactZero
+      ? `<span class="tag tag-emerald mono">dθ/dμ̃ = 0.0000 (max |Δθ| = ${maxDth.toExponential(1)})</span>`
+      : `<span class="tag tag-amber mono">Query-Coupled Drift: max |Δθ| = ${maxDth.toExponential(2)}</span>`;
+
+    const tableRows = rows
+      .map((r) => `
+        <tr style="${r.delta === 0 ? "background:#eff6ff;font-weight:700;" : ""}">
+          <td>${fmtNum(r.delta, 2, true)}</td>
+          <td>${fmtNum(r.tilde_mu_cf, 3)}</td>
+          <td>${fmtNum(r.theta_cf, 4, true)}</td>
+          <td style="color:${Math.abs(r.delta_theta) < 1e-6 ? "var(--green)" : "var(--amber)"};">${fmtNum(r.delta_theta, 4, true)}</td>
+          <td><b>${r.p_hat_cf.toFixed(4)}</b></td>
+        </tr>
+      `)
+      .join("");
+
+    let missingImgHtml = `
+      <div class="stat-mini-box" style="padding:10px;">
+        <div class="sub-block-title" style="margin-bottom:4px;"><span>Missing-Image Counterfactual (m<sub>img</sub><sup>q</sup>: 1 → 0)</span></div>
+        <div class="muted" style="font-size:11.5px;">Text-only question (no stem diagram to ablate).</div>
+      </div>
+    `;
+    if (ni) {
+      missingImgHtml = `
+        <div class="stat-mini-box" style="padding:10px;">
+          <div class="sub-block-title" style="margin-bottom:6px;">
+            <span>Missing-Image Ablation (m<sub>img</sub><sup>q</sup>: 1 → 0)</span>
+            ${ni.decision_flipped ? '<span class="tag tag-red">Decision Flipped</span>' : '<span class="tag tag-neutral">Same Decision</span>'}
+          </div>
+          <div class="mono" style="font-size:11.5px;display:flex;flex-direction:column;gap:4px;">
+            <div>p̂<sub>t</sub>: <b>${ni.p_hat_orig.toFixed(4)}</b> → <b>${ni.p_hat_no_img.toFixed(4)}</b> (Δ=${fmtNum(ni.delta_p_hat, 4, true)})</div>
+            <div>μ̃<sub>q</sub>: ${fmtNum(ni.tilde_mu_orig, 3)} → ${fmtNum(ni.tilde_mu_no_img, 3)} (Δ=${fmtNum(ni.delta_tilde_mu, 3, true)})</div>
+            <div>θ<sub>u,t</sub>: ${fmtNum(ni.theta_orig, 3)} → ${fmtNum(ni.theta_no_img, 3)} (Δ=${fmtNum(ni.delta_theta, 3, true)})</div>
+            <div>a<sub>q</sub>: ${ni.a_disc_orig.toFixed(3)} → ${ni.a_disc_no_img.toFixed(3)}</div>
+          </div>
+        </div>
+      `;
+    }
+
+    host.innerHTML = `
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;justify-content:space-between;">
+        <span style="font-weight:700;font-size:12px;">Live Counterfactual Difficulty Perturbation Sweep (Q_${cfData.q_id}, Step ${cfData.step})</span>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">${decoupleBadge}${monoBadge}</div>
+      </div>
+      <div class="cf-grid">
+        <div>
+          <table class="cf-table">
+            <thead>
+              <tr><th>δ<sub>μ</sub></th><th>μ̃ + δ</th><th>θ<sub>cf</sub></th><th>Δθ</th><th>p̂<sub>cf</sub></th></tr>
+            </thead>
+            <tbody>${tableRows}</tbody>
+          </table>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          <div id="cf-sweep-svg-host" class="svg-host"></div>
+          ${missingImgHtml}
+        </div>
+      </div>
+    `;
+
+    // Render compact SVG showing flat theta_cf vs monotonic p_hat_cf
+    const svgHost = host.querySelector("#cf-sweep-svg-host");
+    if (svgHost && rows.length > 0) {
+      const W = 280, H = 112, pL = 34, pR = 14, pT = 12, pB = 20;
+      const pw = W - pL - pR, ph = H - pT - pB;
+      const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, height: H }, svgHost);
+      const xM = (i) => pL + (i / (rows.length - 1)) * pw;
+      const yP = (p) => pT + (1.0 - p) * ph;
+
+      [0.0, 0.5, 1.0].forEach((pv) => {
+        const yy = yP(pv);
+        svgEl("line", { x1: pL, x2: W - pR, y1: yy, y2: yy, stroke: pv === 0.5 ? "#94a3b8" : "#e2e8f0" }, svg);
+        const lb = svgEl("text", { x: pL - 4, y: yy + 3, "text-anchor": "end", fill: "#64748b", "font-size": "9", "font-family": "var(--font-mono)" }, svg);
+        lb.textContent = pv.toFixed(1);
+      });
+
+      let dP = "";
+      rows.forEach((r, idx) => {
+        dP += `${idx === 0 ? "M" : "L"}${xM(idx).toFixed(1)},${yP(r.p_hat_cf).toFixed(1)} `;
+      });
+      svgEl("path", { d: dP.trim(), fill: "none", stroke: activeColor, "stroke-width": 2.2 }, svg);
+      rows.forEach((r, idx) => {
+        svgEl("circle", { cx: xM(idx), cy: yP(r.p_hat_cf), r: r.delta === 0 ? 4 : 2.6, fill: activeColor }, svg);
+        if (idx === 0 || idx === 3 || idx === rows.length - 1) {
+          const xt = svgEl("text", { x: xM(idx), y: H - 5, "text-anchor": "middle", fill: "#64748b", "font-size": "9", "font-family": "var(--font-mono)" }, svg);
+          xt.textContent = `${r.delta >= 0 ? "+" : ""}${r.delta}`;
+        }
+      });
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Tier 2: Additive Difficulty Decomposition Waterfall (3-term v3 or 4-term LLTM-R v3.1)
+  // ------------------------------------------------------------------
+  function renderTier2Waterfall(host, t2, hasStemImg, activeColor) {
     const width = Math.max(360, host.clientWidth || 480);
-    const height = 188;
+    const height = 192;
     const padL = 44, padR = 16, padT = 20, padB = 38;
     const plotW = width - padL - padR;
     const plotH = height - padT - padB;
@@ -177,9 +306,18 @@ const EvidenceCharts = (() => {
       });
     }
     steps.push({ main: "+Δμ", subLabel: "sol", html: "+Δμ<sub>sol</sub>", sub: "Solution", val: t2.delta_mu_sol, kind: "delta" });
+    if (t2.formula_type === "lltm_r_4term" && t2.epsilon_q !== null && t2.epsilon_q !== undefined) {
+      steps.push({
+        main: "+ε",
+        subLabel: "q",
+        html: "+ε<sub>q</sub> (LLTM-R)",
+        sub: t2.is_seen_in_train ? "Item Resid" : "Unseen (0)",
+        val: t2.epsilon_q,
+        kind: "epsilon",
+      });
+    }
     steps.push({ main: "= μ̃", subLabel: "q", html: "= μ̃<sub>q</sub>", sub: "Total Logit", val: t2.tilde_mu_reconstructed, kind: "total" });
 
-    // Compute waterfall intervals
     let running = 0.0;
     const bars = steps.map((s) => {
       if (s.kind === "anchor") {
@@ -207,7 +345,6 @@ const EvidenceCharts = (() => {
     host.innerHTML = "";
     const svg = svgEl("svg", { viewBox: `0 0 ${width} ${height}`, height }, host);
 
-    // Zero baseline
     const yZero = yMap(0);
     svgEl("line", {
       x1: padL, x2: width - padR, y1: yZero, y2: yZero,
@@ -226,7 +363,7 @@ const EvidenceCharts = (() => {
     });
 
     const slotW = plotW / bars.length;
-    const barW = Math.min(48, slotW * 0.56);
+    const barW = Math.min(46, slotW * 0.56);
 
     bars.forEach((b, idx) => {
       const cx = padL + slotW * (idx + 0.5);
@@ -237,14 +374,14 @@ const EvidenceCharts = (() => {
 
       let fill = "#64748b";
       if (b.kind === "anchor") fill = "#475569";
-      else if (b.kind === "total") fill = "#2563eb";
+      else if (b.kind === "total") fill = activeColor;
+      else if (b.kind === "epsilon") fill = "#7c3aed";
       else fill = b.val >= 0 ? "#dc2626" : "#059669";
 
       const rect = svgEl("rect", {
         x: bx, y: topY, width: barW, height: bh, rx: 4, fill, "fill-opacity": "0.88",
       }, svg);
 
-      // Connector line to next bar
       if (idx < bars.length - 1) {
         const nextCx = padL + slotW * (idx + 1.5);
         const yEnd = yMap(b.y1);
@@ -254,16 +391,14 @@ const EvidenceCharts = (() => {
         }, svg);
       }
 
-      // Value label
-      const valText = b.kind === "delta" ? fmtNum(b.val, 3, true) : fmtNum(b.val, 3);
+      const valText = (b.kind === "delta" || b.kind === "epsilon") ? fmtNum(b.val, 3, true) : fmtNum(b.val, 3);
       const valY = b.y1 >= b.y0 ? topY - 5 : botY + 11;
       const vt = svgEl("text", {
         x: cx, y: valY, "text-anchor": "middle",
-        fill: "#0f172a", "font-size": "10", "font-weight": "700", "font-family": "var(--font-mono)",
+        fill: "#0f172a", "font-size": "9.5", "font-weight": "700", "font-family": "var(--font-mono)",
       }, svg);
       vt.textContent = valText;
 
-      // X-axis label rendered with crisp SVG tspan subscript
       const xl = svgEl("text", {
         x: cx, y: height - 18, "text-anchor": "middle",
         fill: "#334155", "font-size": "10", "font-weight": "700", "font-family": "var(--font-mono)",
@@ -273,7 +408,7 @@ const EvidenceCharts = (() => {
       subSpan.textContent = b.subLabel;
       const sl = svgEl("text", {
         x: cx, y: height - 4, "text-anchor": "middle",
-        fill: "#64748b", "font-size": "9.5",
+        fill: "#64748b", "font-size": "9",
       }, svg);
       sl.textContent = b.sub;
 
@@ -299,10 +434,9 @@ const EvidenceCharts = (() => {
     if (!weights49 || weights49.length !== 49) return;
 
     const maxW = Math.max(1e-6, ...weights49.filter((_, i) => !validMask49 || validMask49[i]));
-    const cellSize = 32; // 224 / 7
+    const cellSize = 32;
 
     if (smoothMode) {
-      // Bilinear upsample 7x7 grid onto 224x224 offscreen canvas
       const off = document.createElement("canvas");
       off.width = 7;
       off.height = 7;
@@ -311,8 +445,7 @@ const EvidenceCharts = (() => {
       for (let i = 0; i < 49; i++) {
         const isVal = !validMask49 || validMask49[i];
         const norm = isVal ? Math.max(0, Math.min(1, weights49[i] / maxW)) : 0;
-        // Warm academic inferno-like ramp (transparent yellow -> amber -> crimson)
-        const r = Math.round(255);
+        const r = 255;
         const g = Math.round(230 * (1 - norm * 0.85));
         const b = Math.round(60 * (1 - norm));
         const a = isVal ? Math.round(255 * opacity * Math.pow(norm, 0.72)) : 0;
@@ -342,7 +475,6 @@ const EvidenceCharts = (() => {
       }
     }
 
-    // Draw subtle gridlines & hatch out masked letterbox padding cells
     for (let r = 0; r < 7; r++) {
       for (let c = 0; c < 7; c++) {
         const idx = r * 7 + c;
@@ -369,11 +501,33 @@ const EvidenceCharts = (() => {
     }
   }
 
-  function renderInlineTokenStream(tokens, glossMap = {}) {
+  function resolveTokenGlossInfo(tok, glossMap, runtimeGlossCache) {
+    const wordText = tok.word_text || tok.text;
+    const cText = tok.text;
+
+    const fromRuntimeWord = runtimeGlossCache && runtimeGlossCache.get(wordText);
+    const fromRuntimeChar = runtimeGlossCache && runtimeGlossCache.get(cText);
+    const fromServerWord = glossMap && glossMap[wordText];
+    const fromServerChar = glossMap && glossMap[cText];
+
+    const wordEntry = fromRuntimeWord || fromServerWord || (tok.lexicon_gloss ? { gloss: tok.lexicon_gloss, source: "math_lexicon" } : null);
+    const charEntry = fromRuntimeChar || fromServerChar || (tok.char_gloss ? { gloss: tok.char_gloss, source: "math_lexicon" } : null);
+
+    return {
+      wordText,
+      wordGloss: wordEntry ? (typeof wordEntry === "string" ? wordEntry : wordEntry.gloss) : "",
+      wordSource: wordEntry && typeof wordEntry === "object" ? wordEntry.source : "",
+      charGloss: charEntry ? (typeof charEntry === "string" ? charEntry : charEntry.gloss) : "",
+    };
+  }
+
+  function renderInlineTokenStream(tokens, dataset, glossMap = {}, tokenDisplayMode = "hover", runtimeGlossCache = null) {
     if (!tokens || tokens.length === 0) return '<span class="muted">No token distribution</span>';
     const maxW = Math.max(1e-6, ...tokens.filter((t) => !t.is_special).map((t) => t.weight));
     const parts = [];
-    tokens.forEach((tok) => {
+    const isZh = dataset === "xes3g5m";
+
+    tokens.forEach((tok, listPos) => {
       if (tok.is_special) {
         parts.push(`<span class="att-token-spec">${escapeHtml(tok.text)}</span>`);
         return;
@@ -381,24 +535,40 @@ const EvidenceCharts = (() => {
       const space = tok.has_space_before ? " " : "";
       const norm = Math.min(1, tok.weight / maxW);
       const bgAlpha = norm > 0.08 ? (0.08 + 0.65 * Math.pow(norm, 0.75)).toFixed(3) : "0";
-      const gloss = glossMap && glossMap[tok.text] ? ` · EN: "${glossMap[tok.text]}"` : "";
-      parts.push(
-        `${space}<span class="att-token" data-tok-idx="${tok.idx}" data-tok-text="${escapeHtml(tok.text)}" data-tok-weight="${tok.weight.toFixed(5)}" data-tok-gloss="${escapeHtml(gloss)}" style="background:rgba(245, 158, 11, ${bgAlpha});">${escapeHtml(tok.text)}</span>`
-      );
+      const gInfo = isZh ? resolveTokenGlossInfo(tok, glossMap, runtimeGlossCache) : { wordText: tok.text, wordGloss: "", wordSource: "", charGloss: "" };
+
+      const spanId = tok.span_id !== undefined ? tok.span_id : tok.idx;
+      const tokHtml = `${space}<span class="att-token" data-tok-idx="${tok.idx}" data-span-id="${spanId}" data-tok-text="${escapeHtml(tok.text)}" data-word-text="${escapeHtml(gInfo.wordText)}" data-tok-weight="${tok.weight.toFixed(5)}" data-word-gloss="${escapeHtml(gInfo.wordGloss)}" data-word-source="${escapeHtml(gInfo.wordSource)}" data-char-gloss="${escapeHtml(gInfo.charGloss)}" style="background:rgba(245, 158, 11, ${bgAlpha});">${escapeHtml(tok.text)}</span>`;
+
+      if (isZh && tokenDisplayMode === "inline") {
+        // Show ruby EN gloss once per compound word span (at its first token)
+        const prevTok = listPos > 0 ? tokens[listPos - 1] : null;
+        const isSpanStart = !prevTok || prevTok.span_id !== spanId;
+        const shortGloss = isSpanStart && gInfo.wordGloss ? gInfo.wordGloss : "";
+        if (shortGloss) {
+          parts.push(`<span class="att-token-ruby"><span class="att-ruby-gloss" title="${escapeHtml(shortGloss)}">${escapeHtml(shortGloss)}</span>${tokHtml}</span>`);
+        } else {
+          parts.push(tokHtml);
+        }
+      } else {
+        parts.push(tokHtml);
+      }
     });
     return parts.join("");
   }
 
-  function renderKwBars(words, glossMap = {}) {
+  function renderKwBars(words, glossMap = {}, runtimeGlossCache = null) {
     if (!words || words.length === 0) return '<div class="muted">No attended words</div>';
     const maxW = Math.max(1e-6, ...words.map((w) => w.weight));
     return words
       .map((w) => {
         const pct = Math.min(100, (w.weight / maxW) * 100);
-        const gloss = glossMap && glossMap[w.text] ? ` (${glossMap[w.text]})` : "";
+        const rt = runtimeGlossCache && runtimeGlossCache.get(w.text);
+        const glObj = rt || glossMap[w.text];
+        const gl = w.gloss_en || (glObj ? (typeof glObj === "string" ? glObj : glObj.gloss) : "") || w.lexicon_gloss || "";
         return `
-          <div class="kw-row" title="${escapeHtml(w.text + gloss)}: β = ${w.weight.toFixed(5)}">
-            <span class="kw-label">${escapeHtml(w.text)}${gloss ? `<span class="muted"> · ${escapeHtml(glossMap[w.text])}</span>` : ""}</span>
+          <div class="kw-row" title="${escapeHtml(w.text + (gl ? ` (${gl})` : ""))}: β = ${w.weight.toFixed(5)}">
+            <span class="kw-label">${escapeHtml(w.text)}${gl ? `<span class="muted"> · ${escapeHtml(gl)}</span>` : ""}</span>
             <div class="kw-track"><div class="kw-fill" style="width:${pct.toFixed(1)}%"></div></div>
             <span class="mono" style="text-align:right;">${w.weight.toFixed(4)}</span>
           </div>
@@ -408,22 +578,30 @@ const EvidenceCharts = (() => {
   }
 
   // ------------------------------------------------------------------
-  // Tier 4: Full Causal History Attention Distribution SVG
+  // Tier 4: Full Causal History Attention Distribution SVG (Mean or Head h)
   // ------------------------------------------------------------------
-  function renderTier4HistoryChart(host, t4, onSelectStep) {
+  function renderTier4HistoryChart(host, t4, activeHead = "mean", onSelectStep = null) {
     const items = t4.all_history || [];
     if (items.length === 0) {
       host.innerHTML = '<div class="muted" style="padding:12px 0;">Empty history at initial step (uses learned prior state h<sub>init</sub>).</div>';
       return;
     }
 
+    const headIdx = activeHead === "mean" ? null : Number(activeHead);
+    const getAlpha = (hi) => {
+      if (headIdx !== null && Array.isArray(hi.alpha_heads) && hi.alpha_heads[headIdx] !== undefined) {
+        return hi.alpha_heads[headIdx];
+      }
+      return hi.alpha_weight;
+    };
+
     const width = Math.max(380, host.clientWidth || 500);
-    const height = 148;
+    const height = 152;
     const padL = 42, padR = 14, padT = 18, padB = 24;
     const plotW = width - padL - padR;
     const plotH = height - padT - padB;
 
-    const maxAlpha = Math.max(0.05, ...items.map((d) => d.alpha_weight)) * 1.12;
+    const maxAlpha = Math.max(0.05, ...items.map((d) => getAlpha(d))) * 1.12;
     const yMap = (a) => padT + (1.0 - a / maxAlpha) * plotH;
 
     host.innerHTML = "";
@@ -443,8 +621,9 @@ const EvidenceCharts = (() => {
     const barW = Math.max(1.8, Math.min(18, slotW * 0.78));
 
     items.forEach((hi, idx) => {
+      const aVal = getAlpha(hi);
       const cx = padL + slotW * (idx + 0.5);
-      const topY = yMap(hi.alpha_weight);
+      const topY = yMap(aVal);
       const bh = Math.max(1.5, padT + plotH - topY);
       const fill = hi.r === 1 ? "#059669" : "#dc2626";
 
@@ -461,20 +640,26 @@ const EvidenceCharts = (() => {
         cursor: "pointer",
       }, svg);
 
-      if (hi.same_kc && hi.alpha_weight > maxAlpha * 0.08) {
+      if (hi.same_kc && aVal > maxAlpha * 0.08) {
         svgEl("circle", { cx, cy: topY - 4, r: 2.3, fill: "#d97706" }, svg);
       }
 
       rect.addEventListener("mousemove", (ev) => {
+        const durStr = fmtDurationSec(hi.pairwise_elapsed_sec);
+        const flags = [
+          hi.kc_first_flag ? "First-KC" : "",
+          hi.batch_flag ? "Batch" : "",
+        ].filter(Boolean).join(" · ");
+        const headLbl = headIdx !== null ? `Head ${headIdx + 1} α` : "Mean α<sub>ret</sub>";
         showChartTooltip(
           ev.clientX,
           ev.clientY,
           `<div class="mono" style="font-weight:700;">History Step ${hi.global_step} · Q_${hi.q_id}</div>
            <div>Outcome: <b>${hi.r === 1 ? "Correct (1)" : "Incorrect (0)"}</b> · ${hi.same_kc ? '<span style="color:#fbbf24;">★ Same KC</span>' : "Diff KC"}</div>
            <div class="mono" style="margin-top:3px;font-size:11px;">
-             α<sub>ret</sub> = <b>${hi.alpha_weight.toFixed(4)}</b><br/>
-             Item μ<sub>q</sub> = ${hi.mu_q.toFixed(3)} · Δstep = ${hi.step_distance}<br/>
-             CogDist d(t,τ) = ${hi.cognitive_distance.toFixed(2)}
+             ${headLbl} = <b>${aVal.toFixed(4)}</b> (Mean=${hi.alpha_weight.toFixed(4)})<br/>
+             Item μ<sub>q</sub> = ${hi.mu_q.toFixed(3)} · Δstep = ${hi.step_distance} · Δt = ${durStr}<br/>
+             CogDist d(t,τ) = ${hi.cognitive_distance.toFixed(2)}${flags ? ` · ${flags}` : ""}
            </div>
            <div class="muted" style="font-size:10px;margin-top:2px;">Click bar to jump to step ${hi.global_step}</div>`
         );
@@ -483,7 +668,6 @@ const EvidenceCharts = (() => {
       rect.addEventListener("click", () => onSelectStep && onSelectStep(hi.global_step));
     });
 
-    // Start & end step labels
     const firstLbl = svgEl("text", {
       x: padL, y: height - 5, "text-anchor": "start",
       fill: "#64748b", "font-size": "9.5", "font-family": "var(--font-mono)",
@@ -496,10 +680,98 @@ const EvidenceCharts = (() => {
     lastLbl.textContent = `τ=${items[items.length - 1].global_step} (most recent)`;
   }
 
+  function renderEbbinghausReadout(t4) {
+    const ebb = t4.ebbinghaus_params || {};
+    if (ebb.decay_mode === "pairwise_realtime") {
+      const nH = ebb.num_heads || (ebb.theta_step_heads || []).length;
+      const rows = Array.from({ length: nH }, (_, h) => `
+        <tr>
+          <td>H${h + 1}</td>
+          <td>${(ebb.theta_step_heads[h] ?? 0).toFixed(3)}</td>
+          <td>${(ebb.theta_time_heads[h] ?? 0).toFixed(3)}</td>
+          <td>${(ebb.theta_kc_heads[h] ?? 0).toFixed(3)}</td>
+          <td>${fmtNum(ebb.eta_first_heads[h] ?? 0, 3, true)}</td>
+          <td>${fmtNum(ebb.eta_batch_heads[h] ?? 0, 3, true)}</td>
+        </tr>
+      `).join("");
+      return `
+        <div class="muted mono" style="font-size:11px;margin-bottom:4px;">
+          Pairwise Real-Time Ebbinghaus (C10) · H = ${t4.attention_entropy.toFixed(2)} nats (e<sup>H</sup>=${t4.effective_history_steps.toFixed(1)} steps) · Window: ${t4.total_history_in_window} (ctx<sub>start</sub>=${t4.context_start})
+        </div>
+        <table class="ebb-head-table">
+          <thead>
+            <tr>
+              <th>Head</th>
+              <th>θ<sub>step</sub></th>
+              <th>θ<sub>time</sub></th>
+              <th>θ<sub>kc</sub></th>
+              <th>η<sub>first</sub></th>
+              <th>η<sub>batch</sub></th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+      `;
+    }
+    return `
+      <div class="muted mono" style="font-size:11px;margin-bottom:6px;">
+        Legacy Ebbinghaus: θ̄=${(ebb.mean_theta_decay ?? 0).toFixed(3)} · γ<sub>time</sub>=${(ebb.gamma_time ?? 0).toFixed(3)} · γ<sub>kc</sub>=${(ebb.gamma_kc ?? 0).toFixed(3)} · e<sup>H</sup>=${(t4.effective_history_steps ?? 0).toFixed(1)} steps | History: ${t4.total_history_in_window} (ctx<sub>start</sub>=${t4.context_start})
+      </div>
+    `;
+  }
+
+  function buildTokenTooltipHtml(el, branchLabel, isZh) {
+    const tokText = el.dataset.tokText || "";
+    const wordText = el.dataset.wordText || tokText;
+    const wStr = el.dataset.tokWeight || "0";
+    const idxStr = el.dataset.tokIdx || "";
+    const wordGloss = el.dataset.wordGloss || "";
+    const wordSource = el.dataset.wordSource || "";
+    const charGloss = el.dataset.charGloss || "";
+
+    const srcBadgeMap = {
+      ollama_context: "Ollama Context",
+      ollama_cached: "Ollama Cached",
+      math_lexicon: "Math Lexicon",
+    };
+    const srcLabel = srcBadgeMap[wordSource] || (wordGloss ? "Lexicon" : "");
+
+    if (!isZh) {
+      return `Token <b>"${escapeHtml(tokText)}"</b> (idx=${idxStr})<br/>${branchLabel} = <span class="mono">${wStr}</span>`;
+    }
+
+    const isCompound = wordText && wordText !== tokText;
+    const wordLine = isCompound
+      ? `Word <b>"${escapeHtml(wordText)}"</b> · Char <b>"${escapeHtml(tokText)}"</b> (idx=${idxStr})`
+      : `Token <b>"${escapeHtml(tokText)}"</b> (idx=${idxStr})`;
+    const glossLine = wordGloss
+      ? `<div style="margin-top:3px;color:#93c5fd;"><b>EN:</b> "${escapeHtml(wordGloss)}" ${srcLabel ? `<span style="opacity:0.75;font-size:10px;">[${srcLabel}]</span>` : ""}</div>`
+      : /[\u4e00-\u9fff]/.test(wordText)
+      ? `<div style="margin-top:3px;color:#fbbf24;">Translating "${escapeHtml(wordText)}"...</div>`
+      : "";
+    const charLine = charGloss && isCompound
+      ? `<div style="font-size:10.5px;color:#cbd5e1;">Char "${escapeHtml(tokText)}": ${escapeHtml(charGloss)}</div>`
+      : "";
+
+    return `${wordLine}<br/>${branchLabel} = <span class="mono">${wStr}</span>${glossLine}${charLine}`;
+  }
+
   // ------------------------------------------------------------------
   // Master Evidence Suite Renderer
   // ------------------------------------------------------------------
-  function render({ dataset, evidence, onSelectStep }) {
+  function render({
+    dataset,
+    activeModel = "acd_mmkt_v3",
+    evidence,
+    tier4Head = "mean",
+    tokenDisplayMode = "hover",
+    runtimeGlossCache = null,
+    onSelectStep,
+    onChangeTier4Head,
+    onChangeTokenDisplayMode,
+    onRequestTokenGloss,
+    onRunCounterfactuals,
+  }) {
     const container = document.getElementById("evidence-panel");
     if (!container || !evidence) return;
 
@@ -508,11 +780,63 @@ const EvidenceCharts = (() => {
     const t2 = evidence.tier2_difficulty;
     const t3 = evidence.tier3_multimodal;
     const t4 = evidence.tier4_history;
-    const glossMap = q.token_glosses || {};
+    const glossMap = t3.token_glosses || q.token_glosses || {};
+    const activeMeta = MODEL_META[activeModel] || MODEL_META.acd_mmkt_v3;
+    const arch = evidence.architecture_profile || {};
+    const peer = evidence.peer_model_snapshot || null;
+    const isZh = dataset === "xes3g5m";
 
     const faithBadge = t1.prediction_faithful
       ? '<span class="tag tag-emerald">100% IRT Faithful (p̂ ≥ 0.5 ⇔ θ ≥ μ̃)</span>'
       : '<span class="tag tag-red">Faithfulness Mismatch</span>';
+    const decoupleBadge = t1.query_decoupled
+      ? '<span class="tag tag-emerald mono" title="Query x_query = c_C + d_q decoupled from tilde_mu">dθ/dμ̃ ≡ 0 (C12)</span>'
+      : '<span class="tag tag-amber mono" title="Original v3 query x_t = c_C + mu_q * d_q">Coupled Query</span>';
+
+    const conceptChipMap = {
+      hgnn_2layer: "2-Layer HGNN",
+      pairwise_gcn: "1-Layer Pairwise GCN (C5)",
+      zero_layer_semantic: "0-Layer Semantic KC (C5)",
+    };
+    const archChips = [
+      `<span class="tag ${evidence.model_version === "v3_1" ? "tag-pink" : "tag-blue"}">${escapeHtml(activeMeta.name)}</span>`,
+      `<span class="tag tag-neutral">${conceptChipMap[arch.concept_mode] || escapeHtml(arch.concept_mode || "")}</span>`,
+      `<span class="tag tag-neutral">${t2.formula_type === "lltm_r_4term" ? "LLTM-R (4-Term + ε_q)" : "LLTM (3-Term)"}</span>`,
+      `<span class="tag tag-neutral">${arch.decay_mode === "pairwise_realtime" ? "Pairwise Real-Time Decay" : "Legacy Ebbinghaus"}</span>`,
+    ].join("");
+
+    let peerDeltaHtml = "";
+    if (peer) {
+      const dp = t1.p_hat - peer.p_hat;
+      const dth = t1.theta - peer.theta;
+      const dmu = t1.tilde_mu - peer.tilde_mu;
+      const da = t1.a_disc - peer.a_disc;
+      const dShare = (t4.same_kc_attention_share - peer.same_kc_attention_share) * 100.0;
+      peerDeltaHtml = `
+        <div class="peer-delta-strip">
+          <div class="peer-delta-cell">
+            <div class="peer-delta-label">vs. ${escapeHtml(peer.display_name)}</div>
+            <div class="peer-delta-val">Δp̂ = ${fmtNum(dp, 4, true)}</div>
+          </div>
+          <div class="peer-delta-cell">
+            <div class="peer-delta-label">Δθ (Ability)</div>
+            <div class="peer-delta-val">${fmtNum(dth, 4, true)}</div>
+          </div>
+          <div class="peer-delta-cell">
+            <div class="peer-delta-label">Δμ̃ (Difficulty)</div>
+            <div class="peer-delta-val">${fmtNum(dmu, 4, true)}</div>
+          </div>
+          <div class="peer-delta-cell">
+            <div class="peer-delta-label">Δa<sub>q</sub> (Discrim)</div>
+            <div class="peer-delta-val">${fmtNum(da, 4, true)}</div>
+          </div>
+          <div class="peer-delta-cell">
+            <div class="peer-delta-label">Δ Same-KC Attn</div>
+            <div class="peer-delta-val">${fmtNum(dShare, 1, true)}%</div>
+          </div>
+        </div>
+      `;
+    }
 
     const gatePct = (t3.bar_lambda_q * 100).toFixed(1);
     const textGatePct = (100 - t3.bar_lambda_q * 100).toFixed(1);
@@ -524,6 +848,18 @@ const EvidenceCharts = (() => {
       : t3.delta_mu_vis > 0.05
       ? "tag-red"
       : "tag-neutral";
+
+    const solGateHtml = t3.has_sol_image
+      ? `
+        <div class="stat-mini-box" style="margin-bottom:10px;">
+          <div class="stat-mini-label">Solution Visual Gate gatē<sub>s</sub> = ${(t3.bar_gate_s || 0).toFixed(4)} (${(100 - (t3.bar_gate_s || 0) * 100).toFixed(1)}% Text / ${((t3.bar_gate_s || 0) * 100).toFixed(1)}% Sol Img)</div>
+          <div style="height:8px;border-radius:4px;overflow:hidden;display:flex;background:#e2e8f0;margin-top:4px;">
+            <div style="width:${(100 - (t3.bar_gate_s || 0) * 100).toFixed(1)}%;background:#64748b;"></div>
+            <div style="width:${((t3.bar_gate_s || 0) * 100).toFixed(1)}%;background:#7c3aed;"></div>
+          </div>
+        </div>
+      `
+      : "";
 
     const stem224Url = q.stem_224_url;
 
@@ -540,6 +876,8 @@ const EvidenceCharts = (() => {
              ${pd.is_dom_misconception ? '<span class="tag tag-amber">Misconception</span>' : ""}
              ${pd.is_overconfident_error ? '<span class="tag tag-red">Overconf Err</span>' : ""}`
           : "";
+        const tempTag = `<span class="tag tag-neutral mono">Δt ${fmtDurationSec(hi.pairwise_elapsed_sec)}</span>`;
+        const kcFirstTag = hi.kc_first_flag ? '<span class="tag tag-blue">First-KC</span>' : "";
         return `
           <div class="history-card" data-jump-step="${hi.global_step}" title="Jump to step ${hi.global_step}">
             <div class="history-card-top">
@@ -547,15 +885,15 @@ const EvidenceCharts = (() => {
                 <span class="mono" style="font-weight:700;">Step ${hi.global_step} · Q_${hi.q_id}</span>
                 <span class="tag ${hi.r === 1 ? "tag-emerald" : "tag-red"}">${hi.r === 1 ? "Correct (1)" : "Wrong (0)"}</span>
                 ${hi.same_kc ? '<span class="tag tag-amber">★ Same KC</span>' : '<span class="tag tag-neutral">Diff KC</span>'}
-                ${pdTags}
+                ${tempTag}${kcFirstTag}${pdTags}
               </div>
-              <div class="mono" style="font-size:11.5px;font-weight:700;color:var(--acd);">
+              <div class="mono" style="font-size:11.5px;font-weight:700;color:${activeMeta.color};">
                 α = ${hi.alpha_weight.toFixed(4)}
               </div>
             </div>
             <div class="history-card-preview">
               ${escapeHtml(snippet)}
-              <span class="mono muted" style="margin-left:6px;">[μ<sub>q</sub>=${hi.mu_q.toFixed(3)} · d(t,τ)=${hi.cognitive_distance.toFixed(1)}]</span>
+              <span class="mono muted" style="margin-left:6px;">[μ<sub>q</sub>=${hi.mu_q.toFixed(3)} · d(t,τ)=${hi.cognitive_distance.toFixed(2)}]</span>
             </div>
           </div>
         `;
@@ -566,18 +904,53 @@ const EvidenceCharts = (() => {
       .map((n) => `<li>${escapeHtml(n)}</li>`)
       .join("");
 
+    const tier2Formula =
+      t2.formula_type === "lltm_r_4term"
+        ? "$\\tilde{\\mu}_q = \\mu_{\\text{concept}} + \\Delta\\mu_{\\text{stem}} + \\Delta\\mu_{\\text{sol}} + \\epsilon_q$"
+        : "$\\tilde{\\mu}_q = \\mu_{\\text{concept}} + \\Delta\\mu_{\\text{stem}} + \\Delta\\mu_{\\text{sol}}$";
+
+    const epsBadge =
+      t2.epsilon_q !== null && t2.epsilon_q !== undefined
+        ? `<span class="tag ${t2.is_seen_in_train ? "tag-purple" : "tag-neutral"} mono">ε<sub>q</sub>=${fmtNum(t2.epsilon_q, 3, true)} (${t2.is_seen_in_train ? "Seen" : "Unseen=0"})</span>`
+        : "";
+
+    const irtDiffRef =
+      t2.b_q_irt !== null && t2.b_q_irt !== undefined
+        ? ` · b<sub>IRT</sub>=${fmtNum(t2.b_q_irt, 3, true)}`
+        : "";
+    const irtDiscSub =
+      t1.a_q_irt !== null && t1.a_q_irt !== undefined
+        ? `<div class="muted mono" style="font-size:10px;">a<sub>IRT</sub>=${fmtNum(t1.a_q_irt, 3)}</div>`
+        : "";
+
+    const exportMdUrl = ApiClient.exportEvidenceUrl(dataset, evidence.uid, evidence.step, activeModel, "markdown");
+    const exportJsonUrl = ApiClient.exportEvidenceUrl(dataset, evidence.uid, evidence.step, activeModel, "json");
+
+    const tokenModeToggle = isZh
+      ? `<div class="head-selector-group">
+           <button class="pill-btn ${tokenDisplayMode === "hover" ? "active" : ""}" data-tok-mode="hover" title="Show English glosses on hover tooltip">Hover EN</button>
+           <button class="pill-btn ${tokenDisplayMode === "inline" ? "active" : ""}" data-tok-mode="inline" title="Show inline English ruby glosses above Chinese words">Inline EN</button>
+         </div>`
+      : "";
+
     container.innerHTML = `
       <div class="card-header">
         <div>
-          <h2 style="margin:0;font-size:15px;">ACD-MMKTv3 Quantitative Evidence Package $\\mathcal{E}_{${evidence.step}}$</h2>
-          <div class="muted" style="font-size:11.5px;margin-top:2px;">Faithful 4-Tier Psychometric, Multimodal &amp; Causal Attribution</div>
+          <h2 style="margin:0;font-size:15px;">${escapeHtml(activeMeta.name)} Evidence Package $\\mathcal{E}_{${evidence.step}}$</h2>
+          <div class="arch-chip-strip">${archChips}</div>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <a class="mini-btn" href="${escapeHtml(exportMdUrl)}" download style="text-decoration:none;">↓ Export MD</a>
+          <a class="mini-btn" href="${escapeHtml(exportJsonUrl)}" download style="text-decoration:none;">↓ JSON</a>
         </div>
       </div>
 
       <div class="panel-body">
+        ${peerDeltaHtml}
+
         <!-- Comparative Synthesis -->
         <div class="sub-block" style="background:#f0f9ff;border-color:#bae6fd;">
-          <div class="sub-block-title"><span>Diagnostic Contrast Summary (ACD-MMKTv3 vs. Baselines)</span></div>
+          <div class="sub-block-title"><span>Diagnostic Contrast Summary</span></div>
           <ul class="notes-list">${notesHtml}</ul>
         </div>
 
@@ -585,22 +958,32 @@ const EvidenceCharts = (() => {
         <div class="tier-section">
           <div class="tier-header">
             <div class="tier-title"><span class="tier-num">TIER 1</span><span>Psychometric Equilibrium (Monotonic 2PL-IRT)</span></div>
-            ${faithBadge}
+            <div style="display:flex;gap:5px;flex-wrap:wrap;">${decoupleBadge}${faithBadge}</div>
           </div>
           <div class="metric-grid-4">
-            <div class="stat-mini-box"><div class="stat-mini-label">Ability θ<sub>u,t</sub></div><div class="stat-mini-val" style="color:var(--acd);">${fmtNum(t1.theta, 4, true)}</div></div>
+            <div class="stat-mini-box"><div class="stat-mini-label">Ability θ<sub>u,t</sub></div><div class="stat-mini-val" style="color:${activeMeta.color};">${fmtNum(t1.theta, 4, true)}</div></div>
             <div class="stat-mini-box"><div class="stat-mini-label">Difficulty μ̃<sub>q,t</sub></div><div class="stat-mini-val" style="color:var(--red);">${fmtNum(t1.tilde_mu, 4, true)}</div></div>
             <div class="stat-mini-box"><div class="stat-mini-label">Gap Δ (θ − μ̃)</div><div class="stat-mini-val" style="color:${t1.delta_gap >= 0 ? "var(--green)" : "var(--red)"};">${fmtNum(t1.delta_gap, 4, true)}</div></div>
-            <div class="stat-mini-box"><div class="stat-mini-label">Discrim a<sub>q</sub></div><div class="stat-mini-val">${fmtNum(t1.a_disc, 4)}</div></div>
+            <div class="stat-mini-box"><div class="stat-mini-label">Discrim a<sub>q</sub></div><div class="stat-mini-val">${fmtNum(t1.a_disc, 4)}</div>${irtDiscSub}</div>
           </div>
           <div id="tier1-icc-host" class="svg-host"></div>
+          <div style="margin-top:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <button id="btn-run-cf-probe" class="secondary-btn" style="font-size:11.5px;padding:5px 10px;">
+              ⚡ Run Counterfactual Monotonicity &amp; Missing-Image Probe
+            </button>
+            <span class="muted" style="font-size:11px;">Tests dθ/dμ̃ invariance across δ ∈ [-1.0, +1.0]${t3.has_stem_image ? " &amp; m_img^q → 0" : ""}</span>
+          </div>
+          <div id="cf-probe-host" class="cf-probe-panel hidden"></div>
         </div>
 
         <!-- Tier 2: Difficulty Source Anatomy -->
         <div class="tier-section">
           <div class="tier-header">
-            <div class="tier-title"><span class="tier-num">TIER 2</span><span>Identifiable Difficulty Anatomy ($\\tilde{\\mu}_q = \\mu_{\\text{concept}} + \\Delta\\mu_{\\text{stem}} + \\Delta\\mu_{\\text{sol}}$)</span></div>
-            <span class="tag tag-neutral mono">μ<sub>q</sub>=${fmtNum(t1.mu_q, 4)} vs D<sub>q</sub>=${fmtNum(t2.empirical_d_q_train, 4)} · Err=${t2.reconstruction_error.toExponential(1)}</span>
+            <div class="tier-title"><span class="tier-num">TIER 2</span><span>Identifiable Difficulty Anatomy (${tier2Formula})</span></div>
+            <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+              ${epsBadge}
+              <span class="tag tag-neutral mono">μ<sub>q</sub>=${fmtNum(t1.mu_q, 3)} vs D<sub>q</sub>=${fmtNum(t2.empirical_d_q_train, 3)}${irtDiffRef} · Err=${t2.reconstruction_error.toExponential(1)}</span>
+            </div>
           </div>
           <div id="tier2-waterfall-host" class="svg-host"></div>
         </div>
@@ -609,16 +992,18 @@ const EvidenceCharts = (() => {
         <div class="tier-section">
           <div class="tier-header">
             <div class="tier-title"><span class="tier-num">TIER 3</span><span>Fine-Grained Multimodal Attribution</span></div>
-            <span class="tag ${visTagCls}">${escapeHtml(t3.visual_impact_semantics)}</span>
+            <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;">
+              ${tokenModeToggle}
+              <span class="tag ${visTagCls}">${escapeHtml(t3.visual_impact_semantics)}</span>
+            </div>
           </div>
 
-          <!-- Cognitive Gate & Signed Visual Load -->
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px;">
             <div class="stat-mini-box">
               <div class="stat-mini-label">Cognitive Visual Gate λ̄<sub>q</sub> = ${t3.bar_lambda_q.toFixed(4)} (${textGatePct}% Text / ${gatePct}% Visual)</div>
               <div style="height:10px;border-radius:5px;overflow:hidden;display:flex;background:#e2e8f0;margin-top:5px;">
                 <div style="width:${textGatePct}%;background:#64748b;" title="Text Weight"></div>
-                <div style="width:${gatePct}%;background:#2563eb;" title="Cross-Modal Visual Weight"></div>
+                <div style="width:${gatePct}%;background:${activeMeta.color};" title="Cross-Modal Visual Weight"></div>
               </div>
             </div>
             <div class="stat-mini-box">
@@ -629,6 +1014,7 @@ const EvidenceCharts = (() => {
               </div>
             </div>
           </div>
+          ${solGateHtml}
 
           ${t3.has_stem_image && stem224Url ? `
             <div class="tier3-vis-grid">
@@ -654,22 +1040,26 @@ const EvidenceCharts = (() => {
               </div>
               <div>
                 <div class="sub-block-title" style="margin-bottom:4px;">
-                  <span>Stem Text Attention $\\beta_{\\text{txt}}^q$ (Hover token to drive 7×7 visual map)</span>
+                  <span>Stem Text Attention $\\beta_{\\text{txt}}^q$ (${isZh ? "Hover ZH → EN · " : ""}Drives 7×7 map)</span>
+                  <span class="mono muted" style="font-size:10.5px;">e<sup>H</sup>=${(t3.beta_q_eff_tokens || 0).toFixed(1)} tok</span>
                 </div>
-                <div id="stem-token-stream" class="token-stream">${renderInlineTokenStream(t3.tokens_q, glossMap)}</div>
+                <div id="stem-token-stream" class="token-stream">${renderInlineTokenStream(t3.tokens_q, dataset, glossMap, tokenDisplayMode, runtimeGlossCache)}</div>
                 <div style="margin-top:8px;">
-                  <div class="sub-block-title" style="margin-bottom:4px;"><span>Top Attended Stem Keywords</span></div>
-                  <div class="kw-bars">${renderKwBars(t3.top_words_q, glossMap)}</div>
+                  <div class="sub-block-title" style="margin-bottom:4px;"><span>Top Attended Stem ${isZh ? "Words / Phrases" : "Keywords"}</span></div>
+                  <div class="kw-bars">${renderKwBars(t3.top_words_q, glossMap, runtimeGlossCache)}</div>
                 </div>
               </div>
             </div>
           ` : `
             <div>
-              <div class="sub-block-title" style="margin-bottom:4px;"><span>Stem Text Attention $\\beta_{\\text{txt}}^q$</span></div>
-              <div id="stem-token-stream" class="token-stream">${renderInlineTokenStream(t3.tokens_q, glossMap)}</div>
+              <div class="sub-block-title" style="margin-bottom:4px;">
+                <span>Stem Text Attention $\\beta_{\\text{txt}}^q$ ${isZh ? "(Hover ZH token for English gloss)" : ""}</span>
+                <span class="mono muted" style="font-size:10.5px;">e<sup>H</sup>=${(t3.beta_q_eff_tokens || 0).toFixed(1)} tok</span>
+              </div>
+              <div id="stem-token-stream" class="token-stream">${renderInlineTokenStream(t3.tokens_q, dataset, glossMap, tokenDisplayMode, runtimeGlossCache)}</div>
               <div style="margin-top:8px;">
-                <div class="sub-block-title" style="margin-bottom:4px;"><span>Top Attended Stem Keywords</span></div>
-                <div class="kw-bars">${renderKwBars(t3.top_words_q, glossMap)}</div>
+                <div class="sub-block-title" style="margin-bottom:4px;"><span>Top Attended Stem ${isZh ? "Words / Phrases" : "Keywords"}</span></div>
+                <div class="kw-bars">${renderKwBars(t3.top_words_q, glossMap, runtimeGlossCache)}</div>
               </div>
             </div>
           `}
@@ -677,11 +1067,12 @@ const EvidenceCharts = (() => {
           <div style="margin-top:12px;">
             <div class="sub-block-title" style="margin-bottom:4px;">
               <span>Solution Algorithmic Attention $\\beta_{\\text{txt}}^s$ (Δμ<sub>sol</sub> = ${fmtNum(t2.delta_mu_sol, 4, true)})</span>
+              <span class="mono muted" style="font-size:10.5px;">e<sup>H</sup>=${(t3.beta_s_eff_tokens || 0).toFixed(1)} tok</span>
             </div>
-            <div class="token-stream">${renderInlineTokenStream(t3.tokens_s, glossMap)}</div>
+            <div id="sol-token-stream" class="token-stream">${renderInlineTokenStream(t3.tokens_s, dataset, glossMap, tokenDisplayMode, runtimeGlossCache)}</div>
             <div style="margin-top:8px;">
               <div class="sub-block-title" style="margin-bottom:4px;"><span>Top Solution Steps / Tokens</span></div>
-              <div class="kw-bars">${renderKwBars(t3.top_words_s, glossMap)}</div>
+              <div class="kw-bars">${renderKwBars(t3.top_words_s, glossMap, runtimeGlossCache)}</div>
             </div>
           </div>
         </div>
@@ -690,15 +1081,20 @@ const EvidenceCharts = (() => {
         <div class="tier-section">
           <div class="tier-header">
             <div class="tier-title"><span class="tier-num">TIER 4</span><span>Atomic Empirical History Trace ($\\alpha_{t,\\tau}^{\\text{ret}}$)</span></div>
-            <span class="tag tag-amber mono">
-              Same-KC Share: ${(t4.same_kc_attention_share * 100).toFixed(1)}%
-              ${t4.same_kc_concentration_ratio ? ` (${t4.same_kc_concentration_ratio.toFixed(2)}×)` : ""}
-            </span>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <div class="head-selector-group" id="tier4-head-selector">
+                <button class="pill-btn ${tier4Head === "mean" ? "active" : ""}" data-t4-head="mean">Mean</button>
+                ${Array.from({ length: t4.num_heads || 4 }, (_, h) => `<button class="pill-btn ${String(tier4Head) === String(h) ? "active" : ""}" data-t4-head="${h}">H${h + 1}</button>`).join("")}
+              </div>
+              <span class="tag tag-amber mono">
+                Same-KC: ${(t4.same_kc_attention_share * 100).toFixed(1)}%
+                ${t4.same_kc_concentration_ratio ? ` (${t4.same_kc_concentration_ratio.toFixed(2)}×)` : ""}
+              </span>
+            </div>
           </div>
-          <div class="muted mono" style="font-size:11px;margin-bottom:6px;">
-            Ebbinghaus Decay: θ̄=${t4.ebbinghaus_params.mean_theta_decay.toFixed(3)} · γ<sub>time</sub>=${t4.ebbinghaus_params.gamma_time.toFixed(3)} · γ<sub>kc</sub>=${t4.ebbinghaus_params.gamma_kc.toFixed(3)} | Window history: ${t4.total_history_in_window} steps (ctx<sub>start</sub>=${t4.context_start})
-          </div>
+          ${renderEbbinghausReadout(t4)}
           <div id="tier4-history-host" class="svg-host"></div>
+          <div class="audit-note-banner">${escapeHtml(t4.adversarial_uniqueness_note || "")}</div>
           <div class="sub-block-title" style="margin-top:10px;margin-bottom:4px;">
             <span>Top-${(t4.top_interactions || []).length} Influential Past Interactions (Click to jump)</span>
           </div>
@@ -708,12 +1104,90 @@ const EvidenceCharts = (() => {
     `;
 
     // Render SVG visualizations
-    renderTier1Icc(container.querySelector("#tier1-icc-host"), t1);
-    renderTier2Waterfall(container.querySelector("#tier2-waterfall-host"), t2, t3.has_stem_image);
-    renderTier4HistoryChart(container.querySelector("#tier4-history-host"), t4, onSelectStep);
+    renderTier1Icc(container.querySelector("#tier1-icc-host"), t1, activeMeta.color);
+    renderTier2Waterfall(container.querySelector("#tier2-waterfall-host"), t2, t3.has_stem_image, activeMeta.color);
+    renderTier4HistoryChart(container.querySelector("#tier4-history-host"), t4, tier4Head, onSelectStep);
+
+    // Bind Counterfactual Probe button
+    const cfBtn = container.querySelector("#btn-run-cf-probe");
+    const cfHost = container.querySelector("#cf-probe-host");
+    if (cfBtn && cfHost && onRunCounterfactuals) {
+      cfBtn.addEventListener("click", async () => {
+        cfHost.classList.remove("hidden");
+        cfHost.innerHTML = '<div class="muted">Running live counterfactual monotonicity &amp; missing-image probe...</div>';
+        try {
+          const cfRes = await onRunCounterfactuals();
+          renderCounterfactualResult(cfHost, cfRes, activeMeta.color);
+        } catch (err) {
+          cfHost.innerHTML = `<div style="color:var(--red);">Counterfactual probe error: ${escapeHtml(err.message)}</div>`;
+        }
+      });
+    }
+
+    // Bind Token Display Mode toggle (XES3G5M)
+    container.querySelectorAll("[data-tok-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => onChangeTokenDisplayMode && onChangeTokenDisplayMode(btn.dataset.tokMode));
+    });
+
+    // Bind Tier-4 Head selector
+    container.querySelectorAll("[data-t4-head]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const hVal = btn.dataset.t4Head;
+        if (onChangeTier4Head) onChangeTier4Head(hVal);
+      });
+    });
+
+    // Helper: highlight whole Chinese compound word span on hover + trigger on-demand translation
+    const highlightSpan = (streamRoot, spanId, on) => {
+      if (!streamRoot || spanId === undefined) return;
+      streamRoot.querySelectorAll(`.att-token[data-span-id="${spanId}"]`).forEach((node) => {
+        node.classList.toggle("span-hover", on);
+      });
+    };
+
+    const bindTokenStreamEvents = (streamRoot, branchLabel, allowPatchDrive) => {
+      if (!streamRoot) return;
+      streamRoot.querySelectorAll(".att-token").forEach((el) => {
+        const idxStr = el.dataset.tokIdx;
+        const spanId = el.dataset.spanId;
+        el.addEventListener("mouseenter", (ev) => {
+          highlightSpan(streamRoot, spanId, true);
+          showChartTooltip(ev.clientX, ev.clientY, buildTokenTooltipHtml(el, branchLabel, isZh));
+
+          // Trigger on-demand translation if Chinese token lacks cached/lexicon gloss
+          if (isZh && onRequestTokenGloss) {
+            const wTxt = el.dataset.wordText || el.dataset.tokText || "";
+            if (/[\u4e00-\u9fff]/.test(wTxt) && !el.dataset.wordGloss) {
+              onRequestTokenGloss(wTxt, el.dataset.tokText || "", (resolvedMap) => {
+                const entry = resolvedMap[wTxt] || resolvedMap[el.dataset.tokText];
+                if (entry && entry.gloss) {
+                  streamRoot.querySelectorAll(`.att-token[data-word-text="${CSS.escape(wTxt)}"]`).forEach((n) => {
+                    n.dataset.wordGloss = entry.gloss;
+                    n.dataset.wordSource = entry.source || "ollama_cached";
+                  });
+                  if (el.matches(":hover")) {
+                    updateChartTooltipHtml(buildTokenTooltipHtml(el, branchLabel, isZh));
+                  }
+                }
+              });
+            }
+          }
+        });
+        el.addEventListener("mousemove", (ev) => {
+          showChartTooltip(ev.clientX, ev.clientY, buildTokenTooltipHtml(el, branchLabel, isZh));
+        });
+        el.addEventListener("mouseleave", () => {
+          highlightSpan(streamRoot, spanId, false);
+          hideChartTooltip();
+        });
+      });
+    };
 
     // Interactive 7x7 Patch Heatmap binding when stem image is active
     const canvas = container.querySelector("#tier3-patch-canvas");
+    const stemStream = container.querySelector("#stem-token-stream");
+    const solStream = container.querySelector("#sol-token-stream");
+
     if (canvas && t3.global_patch_weights) {
       let activeWeights = t3.global_patch_weights;
       let pinnedTokenIdx = null;
@@ -737,6 +1211,12 @@ const EvidenceCharts = (() => {
       };
       redraw();
 
+      const clearPatchLinkedTokens = () => {
+        if (stemStream) {
+          stemStream.querySelectorAll(".att-token.patch-linked").forEach((n) => n.classList.remove("patch-linked"));
+        }
+      };
+
       opacityEl.addEventListener("input", redraw);
       smoothEl.addEventListener("change", redraw);
       resetBtn.addEventListener("click", () => {
@@ -745,54 +1225,54 @@ const EvidenceCharts = (() => {
         activeWeights = t3.global_patch_weights;
         modeLabel.innerHTML = GLOBAL_PATCH_HTML;
         hoverDetail.textContent = "";
-        container.querySelectorAll("#stem-token-stream .att-token.pinned").forEach((el) => el.classList.remove("pinned"));
+        clearPatchLinkedTokens();
+        if (stemStream) {
+          stemStream.querySelectorAll(".att-token.pinned").forEach((el) => el.classList.remove("pinned"));
+        }
         redraw();
       });
 
-      // Stem token hover/pin -> updates 7x7 heatmap live to A_cross_q[token_idx, :]
-      const stemToks = container.querySelectorAll("#stem-token-stream .att-token");
-      stemToks.forEach((el) => {
-        const idxStr = el.dataset.tokIdx;
-        el.addEventListener("mouseenter", (ev) => {
-          const wStr = el.dataset.tokWeight;
-          const glStr = el.dataset.tokGloss || "";
-          showChartTooltip(
-            ev.clientX,
-            ev.clientY,
-            `Token <b>"${escapeHtml(el.dataset.tokText)}"</b> (idx=${idxStr})<br/>β<sub>txt</sub><sup>q</sup> = <span class="mono">${wStr}</span>${escapeHtml(glStr)}`
-          );
-          if (pinnedTokenIdx === null && t3.token_to_patch && t3.token_to_patch[idxStr]) {
-            activeWeights = t3.token_to_patch[idxStr];
-            modeLabel.textContent = `Token "${el.dataset.tokText}"`;
+      // Bind hover + compound word highlight + live 7x7 patch driving on stem tokens
+      bindTokenStreamEvents(stemStream, "β<sub>txt</sub><sup>q</sup>", true);
+      if (stemStream) {
+        const stemToks = stemStream.querySelectorAll(".att-token");
+        stemToks.forEach((el) => {
+          const idxStr = el.dataset.tokIdx;
+          el.addEventListener("mouseenter", () => {
+            if (pinnedTokenIdx === null && t3.token_to_patch && t3.token_to_patch[idxStr]) {
+              activeWeights = t3.token_to_patch[idxStr];
+              const wLabel = el.dataset.wordText || el.dataset.tokText;
+              const gLabel = el.dataset.wordGloss ? ` (${el.dataset.wordGloss})` : "";
+              modeLabel.textContent = `Token "${wLabel}"${gLabel}`;
+              redraw();
+            }
+          });
+          el.addEventListener("mouseleave", () => {
+            if (pinnedTokenIdx === null) {
+              activeWeights = t3.global_patch_weights;
+              modeLabel.innerHTML = GLOBAL_PATCH_HTML;
+              redraw();
+            }
+          });
+          el.addEventListener("click", () => {
+            if (pinnedTokenIdx === idxStr) {
+              pinnedTokenIdx = null;
+              el.classList.remove("pinned");
+              activeWeights = t3.global_patch_weights;
+              modeLabel.innerHTML = GLOBAL_PATCH_HTML;
+            } else if (t3.token_to_patch && t3.token_to_patch[idxStr]) {
+              pinnedTokenIdx = idxStr;
+              stemToks.forEach((x) => x.classList.remove("pinned"));
+              el.classList.add("pinned");
+              activeWeights = t3.token_to_patch[idxStr];
+              modeLabel.textContent = `Pinned: "${el.dataset.wordText || el.dataset.tokText}"`;
+            }
             redraw();
-          }
+          });
         });
-        el.addEventListener("mouseleave", () => {
-          hideChartTooltip();
-          if (pinnedTokenIdx === null) {
-            activeWeights = t3.global_patch_weights;
-            modeLabel.innerHTML = GLOBAL_PATCH_HTML;
-            redraw();
-          }
-        });
-        el.addEventListener("click", () => {
-          if (pinnedTokenIdx === idxStr) {
-            pinnedTokenIdx = null;
-            el.classList.remove("pinned");
-            activeWeights = t3.global_patch_weights;
-            modeLabel.innerHTML = GLOBAL_PATCH_HTML;
-          } else if (t3.token_to_patch && t3.token_to_patch[idxStr]) {
-            pinnedTokenIdx = idxStr;
-            stemToks.forEach((x) => x.classList.remove("pinned"));
-            el.classList.add("pinned");
-            activeWeights = t3.token_to_patch[idxStr];
-            modeLabel.textContent = `Pinned: "${el.dataset.tokText}"`;
-          }
-          redraw();
-        });
-      });
+      }
 
-      // Patch canvas click -> inspect patch weight & top attending tokens
+      // Patch canvas click -> inspect patch weight & highlight top attending tokens in stem stream
       canvas.addEventListener("click", (ev) => {
         const rect = canvas.getBoundingClientRect();
         const x = ((ev.clientX - rect.left) / rect.width) * 224;
@@ -803,8 +1283,16 @@ const EvidenceCharts = (() => {
         const pValid = t3.patch_valid_mask[selectedPatchIdx];
         const pVal = activeWeights[selectedPatchIdx] || 0;
         const matchTop = (t3.top_patches || []).find((p) => p.patch_idx === selectedPatchIdx);
+
+        clearPatchLinkedTokens();
+        if (matchTop && stemStream) {
+          matchTop.top_tokens.forEach((tk) => {
+            const node = stemStream.querySelector(`.att-token[data-tok-idx="${tk.token_idx}"]`);
+            if (node) node.classList.add("patch-linked");
+          });
+        }
         const tokInfo = matchTop
-          ? "Top tokens: " + matchTop.top_tokens.map((t) => `"${t.token}"`).join(", ")
+          ? "Top: " + matchTop.top_tokens.map((t) => `"${t.word_text || t.token}"${t.gloss_en ? ` (${t.gloss_en})` : ""}`).join(", ")
           : "";
         hoverDetail.textContent = pValid
           ? `Patch (${row},${col}) w=${pVal.toFixed(4)} ${tokInfo}`
@@ -812,30 +1300,10 @@ const EvidenceCharts = (() => {
         redraw();
       });
     } else {
-      // Hover tooltip for text-only stem tokens
-      container.querySelectorAll("#stem-token-stream .att-token").forEach((el) => {
-        el.addEventListener("mousemove", (ev) => {
-          showChartTooltip(
-            ev.clientX,
-            ev.clientY,
-            `Token <b>"${escapeHtml(el.dataset.tokText)}"</b> (idx=${el.dataset.tokIdx})<br/>Attention β = <span class="mono">${el.dataset.tokWeight}</span>${escapeHtml(el.dataset.tokGloss || "")}`
-          );
-        });
-        el.addEventListener("mouseleave", hideChartTooltip);
-      });
+      bindTokenStreamEvents(stemStream, "β<sub>txt</sub><sup>q</sup>", false);
     }
 
-    // Also attach tooltips to solution tokens if stem-image canvas branch skipped solution tokens
-    container.querySelectorAll(".token-stream:not(#stem-token-stream) .att-token").forEach((el) => {
-      el.addEventListener("mousemove", (ev) => {
-        showChartTooltip(
-          ev.clientX,
-          ev.clientY,
-          `Token <b>"${escapeHtml(el.dataset.tokText)}"</b> (idx=${el.dataset.tokIdx})<br/>Solution β<sub>s</sub> = <span class="mono">${el.dataset.tokWeight}</span>${escapeHtml(el.dataset.tokGloss || "")}`
-        );
-      });
-      el.addEventListener("mouseleave", hideChartTooltip);
-    });
+    bindTokenStreamEvents(solStream, "β<sub>txt</sub><sup>s</sup>", false);
 
     // Click-to-jump on Tier 4 history cards
     container.querySelectorAll(".history-card[data-jump-step]").forEach((card) => {

@@ -1,0 +1,109 @@
+# Two-Stage Training & Optimization Configuration for ACD-MMKTv3.2 on XES3G5M
+val_fold: 0
+seed: 42
+dataset_name: "XES3G5M"
+data_dir: "data/processed/XES3G5M"
+checkpoint_dir: "outputs/checkpoints/acd_mmkt_v3_2/xes3g5m"
+output_report_dir: "outputs/reports/acd_mmkt_v3_2/xes3g5m"
+save_dir: null
+log_dir: "outputs/logs/acd_mmkt_v3_2/xes3g5m"
+post_diag_mode: "none"
+
+# Shared Regularization & Modality Dropout
+weight_decay: 0.0001
+max_grad_norm: 1.0
+p_drop: 0.15
+test_stride: 100
+kappa: 10.0
+
+# Stage 1: Content Representation & Endogenous CTT Anchoring (epsilon_q == 0)
+stage1_epochs: 50
+stage1_lr: 0.001
+stage1_warmup_epochs: 2
+stage1_eta_min: 0.00001
+stage1_patience: 10
+beta_d_stage1: 0.10
+lambda_sparse: 0.005
+
+# Stage 2: Frozen-Content Residual Refinement & Dynamic 2PL-IRT (beta_d_stage2 == 0)
+stage2_epochs: 20
+stage2_lr: 0.0002
+stage2_warmup_epochs: 1
+stage2_eta_min: 0.00001
+stage2_patience: 7
+lambda_epsilon: 0.05
+stage2_freeze_sub1: false
+
+# Hardware execution profiles
+profiles:
+  m1_pro:
+    device: "mps"
+    precision: "fp32"
+    batch_size: 32
+    grad_accum_steps: 2
+    test_batch_size: 64
+    num_workers: 0
+    pin_memory: false
+
+  dual_gpu_5060ti:
+    device: "cuda:0"
+    precision: "amp_fp16"
+    batch_size: 128
+    grad_accum_steps: 1
+    test_batch_size: 256
+    num_workers: 4
+    pin_memory: true
+
+  dual_gpu_3060:
+    device: "cuda:1"
+    precision: "amp_fp16"
+    batch_size: 64
+    grad_accum_steps: 2
+    test_batch_size: 128
+    num_workers: 4
+    pin_memory: true
+
+  kaggle_t4:
+    device: "cuda:0"
+    precision: "amp_fp16"
+    batch_size: 32
+    grad_accum_steps: 4
+    test_batch_size: 64
+    num_workers: 2
+    pin_memory: true
+
+  colab_t4:
+    device: "cuda:0"
+    precision: "amp_fp16"
+    batch_size: 32
+    grad_accum_steps: 4
+    test_batch_size: 64
+    num_workers: 2
+    pin_memory: true
+
+  colab_l4:
+    device: "cuda:0"
+    precision: "amp_bf16"
+    batch_size: 64
+    grad_accum_steps: 2
+    test_batch_size: 128
+    num_workers: 4
+    pin_memory: true
+
+  colab_a100:
+    device: "cuda:0"
+    precision: "amp_bf16"
+    batch_size: 128
+    grad_accum_steps: 1
+    test_batch_size: 256
+    num_workers: 4
+    pin_memory: true
+
+  colab_tpu_v5e:
+    device: "xla"
+    precision: "amp_bf16"
+    batch_size: 64
+    grad_accum_steps: 2
+    test_batch_size: 128
+    num_workers: 4
+    pin_memory: false

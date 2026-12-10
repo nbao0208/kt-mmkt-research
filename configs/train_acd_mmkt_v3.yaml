@@ -2,8 +2,10 @@
 val_fold: 0
 seed: 42
 data_dir: "data/processed/XES3G5M"
+checkpoint_dir: "outputs/checkpoints/acd_mmkt_v3/xes3g5m"
+output_report_dir: "outputs/reports/acd_mmkt_v3/xes3g5m"
 save_dir: null
-log_dir: "outputs/logs"
+log_dir: "outputs/logs/acd_mmkt_v3/xes3g5m"
 
 # End-to-End Sequential KT Optimization
 num_epochs: 50

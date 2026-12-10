@@ -259,14 +259,15 @@ def run_statistical_calibration_audit(
     student_index = ctx["student_index"]
     strata = ctx["strata"]
 
+    pykt_ckpt_root = f"outputs/checkpoints/pykt_baselines/{dataset_key}"
     model_specs = {
-        "full": ("acd_mmkt_v3_full_5fold/acd_mmkt_v3_fold{fold}", "test_predictions.npy"),
-        "ab3_wo_visual": ("acd_mmkt_v3_ablation3_wo_visual_5fold/acd_mmkt_v3_fold{fold}", "test_predictions.npy"),
-        "ab2_wo_solution": ("acd_mmkt_v3_ablation2_wo_solution_5fold/acd_mmkt_v3_fold{fold}", "test_predictions.npy"),
-        "ab1_pure_kc": ("acd_mmkt_v3_ablation1_wo_all_multimodal_5fold/acd_mmkt_v3_fold{fold}", "test_predictions.npy"),
-        "dkt": ("dkt_fold{fold}", "test_preds.npy"),
-        "dkvmn": ("dkvmn_fold{fold}", "test_preds.npy"),
-        "sakt": ("sakt_fold{fold}", "test_preds.npy"),
+        "full": (ckpt_root, "acd_mmkt_v3_full_5fold/acd_mmkt_v3_fold{fold}", "test_predictions.npy"),
+        "ab3_wo_visual": (ckpt_root, "acd_mmkt_v3_ablation3_wo_visual_5fold/acd_mmkt_v3_fold{fold}", "test_predictions.npy"),
+        "ab2_wo_solution": (ckpt_root, "acd_mmkt_v3_ablation2_wo_solution_5fold/acd_mmkt_v3_fold{fold}", "test_predictions.npy"),
+        "ab1_pure_kc": (ckpt_root, "acd_mmkt_v3_ablation1_wo_all_multimodal_5fold/acd_mmkt_v3_fold{fold}", "test_predictions.npy"),
+        "dkt": (pykt_ckpt_root, "dkt/dkt_fold{fold}", "test_preds.npy"),
+        "dkvmn": (pykt_ckpt_root, "dkvmn/dkvmn_fold{fold}", "test_preds.npy"),
+        "sakt": (pykt_ckpt_root, "sakt/sakt_fold{fold}", "test_preds.npy"),
     }
 
     fold_preds: Dict[str, List[np.ndarray]] = {}
@@ -274,11 +275,11 @@ def run_statistical_calibration_audit(
     ens_preds: Dict[str, np.ndarray] = {}
     ens_metrics: Dict[str, Dict[str, float]] = {}
 
-    for mkey, (pat, fname) in model_specs.items():
+    for mkey, (base_root, pat, fname) in model_specs.items():
         preds_list = []
         m_list = []
         for f in range(5):
-            fpath = os.path.join(ckpt_root, pat.format(fold=f), fname)
+            fpath = os.path.join(base_root, pat.format(fold=f), fname)
             if not os.path.exists(fpath):
                 continue
             p = np.load(fpath).astype(np.float64).reshape(-1)
@@ -1980,7 +1981,7 @@ def run_all_local_checks_for_dataset(
     device_str: str = "cpu",
     n_bootstrap: int = 2000,
     max_mono_windows_xes: int = 500,
-    out_dir: str = "outputs/reports/local_validation",
+    out_dir: str = "outputs/reports/acd_mmkt_v3/local_validation",
 ) -> Dict[str, Any]:
     """Execute all 9 local diagnostic modules for one dataset ('eedi' or 'xes3g5m')."""
     t0 = time.perf_counter()
@@ -1989,11 +1990,11 @@ def run_all_local_checks_for_dataset(
 
     if dataset_key == "eedi":
         data_dir = "data/processed/Eedi"
-        ckpt_root = "outputs/checkpoints/eedi"
+        ckpt_root = "outputs/checkpoints/acd_mmkt_v3/eedi"
         max_mono_w = None  # 100% of 1,353 windows (124,960 steps)
     else:
         data_dir = "data/processed/XES3G5M"
-        ckpt_root = "outputs/checkpoints"
+        ckpt_root = "outputs/checkpoints/acd_mmkt_v3/xes3g5m"
         max_mono_w = max_mono_windows_xes
 
     print(f"\n{'='*72}\nRunning Local Validation Suite for [{dataset_key.upper()}] on {device}\n{'='*72}")

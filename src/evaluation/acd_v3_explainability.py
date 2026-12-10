@@ -245,7 +245,9 @@ class ACDv3ExplainabilityEngine:
         step = explanation["target_step"]
 
         md = []
-        md.append(f"# Báo Cáo Giải Thích Tâm Trắc Học Đa Tầng ACD-MMKTv3 (Câu hỏi Q_{qid}, Bước {step})\n")
+        has_rho_content = "rho_content" in t2
+        ver_label = "ACD-MMKTv3.2" if has_rho_content else "ACD-MMKTv3"
+        md.append(f"# Báo Cáo Giải Thích Tâm Trắc Học Đa Tầng {ver_label} (Câu hỏi Q_{qid}, Bước {step})\n")
 
         # Tier 1
         md.append("## Tầng 1: Cân Bằng Tâm Trắc Học (Psychometric Equilibrium)")
@@ -274,6 +276,8 @@ class ACDv3ExplainabilityEngine:
         md.append(f"| **Tải Giải thuật Lời giải** | $\\Delta \\mu_{{\\text{{sol}}}}$ | {t2['delta_mu_sol']:+.4f} | {abs(t2['delta_mu_sol'])/abs_tot*100:.1f}% |")
         if has_eps:
             md.append(f"| **Phần dư Đặc thù Bài tập (LLTM-R)** | $\\epsilon_{{q_t}}$ | {t2['epsilon_q']:+.4f} | {eps_abs/abs_tot*100:.1f}% |")
+        if has_rho_content:
+            md.append(f"| **Tỷ trọng Giải thích Nội dung** | $\\rho_{{\\text{{content}},t}}$ | **{t2['rho_content']*100:.1f}%** | Tỷ phần giải thích bởi nội dung đa phương thức so với $\\epsilon_{{q_t}}$ |")
         md.append(f"| **Tổng Logit Tái lập** | $\\tilde{{\\mu}}_{{q}}^{{\\text{{rec}}}}$ | {t2['tilde_mu_reconstructed']:+.4f} | Sai số tái lập: {abs(t2['tilde_mu_reconstructed'] - t1['tilde_mu']):.2e} |\n")
 
         # Tier 3

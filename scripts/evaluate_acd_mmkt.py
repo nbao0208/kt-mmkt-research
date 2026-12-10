@@ -8,7 +8,7 @@ Performs:
 4. Three-tier Ante-hoc Explainability report extraction and Markdown serialization.
 
 Usage:
-    conda run -n kt-research-env python scripts/evaluate_acd_mmkt.py --checkpoint outputs/checkpoints/acd_mmkt_fold0/best_model.pt
+    conda run -n kt-research-env python scripts/evaluate_acd_mmkt.py --checkpoint outputs/checkpoints/acd_mmkt/xes3g5m/acd_mmkt_fold0/best_model.pt
 """
 
 import argparse
@@ -260,7 +260,7 @@ def main():
         top_k_history=5,
     )
 
-    explain_md_path = args.explain_output_md or "outputs/reports/acd_mmkt_sample_explanation.md"
+    explain_md_path = args.explain_output_md or "outputs/reports/acd_mmkt/xes3g5m/acd_mmkt_sample_explanation.md"
     explainer.export_report_markdown(sample_explanation, explain_md_path)
     logger.info(f"Exported sample Three-Tier explanation report to {explain_md_path}")
 
@@ -293,7 +293,7 @@ def main():
         "sample_explanation": sample_explanation,
     }
 
-    out_json = args.output_report or f"outputs/reports/eval_acd_mmkt_fold{args.val_fold}.json"
+    out_json = args.output_report or f"outputs/reports/acd_mmkt/xes3g5m/eval_acd_mmkt_fold{args.val_fold}.json"
     os.makedirs(os.path.dirname(os.path.abspath(out_json)), exist_ok=True)
     with open(out_json, "w", encoding="utf-8") as f:
         json.dump(report_data, f, indent=2)

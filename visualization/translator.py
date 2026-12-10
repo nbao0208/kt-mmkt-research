@@ -2,11 +2,14 @@
 Offline Chinese-to-English Math Translation Service for XES3G5M.
 
 Uses the local Ollama API (model `qwen2.5:7b` by default) paired with a thread-safe
-persistent SQLite cache (`visualization/cache/xes3g5m_translations.sqlite`) to translate:
+persistent SQLite cache (`visualization/cache/xes3g5m_translations.sqlite`) and the
+curated offline `ZH_MATH_LEXICON` to translate:
 1. All Knowledge Component (KC) hierarchy labels in batches.
 2. Full Chinese question stems, multiple-choice options, answers, step-by-step
-   solutions, and top-attended Chinese tokens/spans while preserving all LaTeX formulas
+   solutions, and top-attended Chinese word spans while preserving all LaTeX formulas
    (`$...$`), `[BLANK]`, and `[IMG_k]` markers verbatim.
+3. On-demand contextual Chinese token/word glosses triggered by hovering over tokens
+   in Tier 3 attention heatmaps (`translate_tokens_on_demand`).
 
 Gracefully degrades if Ollama is temporarily unavailable without raising fatal errors.
 """
@@ -22,6 +25,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from visualization.config import TRANSLATION_DB_PATH
+from visualization.zh_math_lexicon import contains_hanzi, lookup_lexicon_gloss
 
 
 DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434"
@@ -71,7 +75,8 @@ def _parse_llm_json(raw_text: str) -> Dict[str, Any]:
 
 class XES3G5MTranslator:
     """
-    Thread-safe SQLite-cached Chinese-to-English translator powered by local Ollama.
+    Thread-safe SQLite-cached Chinese-to-English translator powered by local Ollama
+    with offline mathematical lexicon fallback for instant token hover glosses.
     """
 
     def __init__(
@@ -80,7 +85,7 @@ class XES3G5MTranslator:
         ollama_base_url: str = DEFAULT_OLLAMA_BASE_URL,
         model: str = DEFAULT_TRANSLATION_MODEL,
     ):
-        """Initialize SQLite schema and configure local Ollama endpoint."""
+        """Initialize SQLite schema (KCs, questions, token glosses) and configure local Ollama endpoint."""
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.ollama_base_url = ollama_base_url.rstrip("/")
@@ -98,7 +103,7 @@ class XES3G5MTranslator:
         return conn
 
     def _init_db(self) -> None:
-        """Create KC and question translation cache tables if not present."""
+        """Create KC, question, and token gloss translation cache tables if not present."""
         with self._db_lock:
             with self._connect() as conn:
                 conn.execute(
@@ -120,6 +125,16 @@ class XES3G5MTranslator:
                         answer_en TEXT,
                         analysis_en TEXT,
                         token_glosses_json TEXT,
+                        provider TEXT,
+                        updated_at REAL
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS token_glosses (
+                        term_zh TEXT PRIMARY KEY,
+                        gloss_en TEXT NOT NULL,
                         provider TEXT,
                         updated_at REAL
                     )
@@ -261,6 +276,100 @@ class XES3G5MTranslator:
         return {t: existing[t] for t in unique_terms if t in existing}
 
     # ------------------------------------------------------------------
+    # Global Token Gloss Cache & Merged Lexicon Resolution
+    # ------------------------------------------------------------------
+    def get_cached_token_glosses(self, terms_zh: Optional[List[str]] = None) -> Dict[str, Dict[str, str]]:
+        """Retrieve cached token glosses from SQLite `token_glosses` table."""
+        with self._db_lock:
+            with self._connect() as conn:
+                if terms_zh is None:
+                    rows = conn.execute("SELECT term_zh, gloss_en, provider FROM token_glosses").fetchall()
+                else:
+                    clean = [t.strip() for t in dict.fromkeys(terms_zh) if t and t.strip()]
+                    if not clean:
+                        return {}
+                    placeholders = ",".join("?" for _ in clean)
+                    rows = conn.execute(
+                        f"SELECT term_zh, gloss_en, provider FROM token_glosses WHERE term_zh IN ({placeholders})",
+                        clean,
+                    ).fetchall()
+        return {
+            str(r["term_zh"]): {
+                "gloss": str(r["gloss_en"]),
+                "source": "ollama_cached",
+                "provider": str(r["provider"] or "sqlite"),
+            }
+            for r in rows
+        }
+
+    def _save_global_token_glosses(self, gloss_map: Dict[str, str], provider: str) -> None:
+        """Persist non-empty Chinese -> English token glosses into global SQLite cache."""
+        clean_rows = [
+            (str(k).strip(), str(v).strip(), provider, time.time())
+            for k, v in gloss_map.items()
+            if str(k).strip() and str(v).strip() and contains_hanzi(str(k))
+        ]
+        if not clean_rows:
+            return
+        with self._db_lock:
+            with self._connect() as conn:
+                conn.executemany(
+                    """
+                    INSERT INTO token_glosses (term_zh, gloss_en, provider, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(term_zh) DO UPDATE SET
+                        gloss_en=excluded.gloss_en,
+                        provider=excluded.provider,
+                        updated_at=excluded.updated_at
+                    """,
+                    clean_rows,
+                )
+                conn.commit()
+
+    def get_merged_gloss_map(
+        self,
+        qid: Optional[int],
+        terms_zh: List[str],
+        cached_question_trans: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Dict[str, str]]:
+        """
+        Merge token glosses in priority order for every requested Chinese term:
+        1. Per-question contextual Ollama gloss (`source="ollama_context"`)
+        2. Global SQLite `token_glosses` (`source="ollama_cached"`)
+        3. Offline `ZH_MATH_LEXICON` (`source="math_lexicon"`)
+        """
+        clean_terms = [t.strip() for t in dict.fromkeys(terms_zh) if t and t.strip() and contains_hanzi(t)]
+        if not clean_terms:
+            return {}
+
+        q_trans = cached_question_trans
+        if q_trans is None and qid is not None:
+            q_trans = self.get_cached_question_translation(int(qid))
+        ctx_glosses = (q_trans or {}).get("token_glosses") or {}
+        global_glosses = self.get_cached_token_glosses(clean_terms)
+
+        merged: Dict[str, Dict[str, str]] = {}
+        for term in clean_terms:
+            if term in ctx_glosses and str(ctx_glosses[term]).strip():
+                merged[term] = {
+                    "gloss": str(ctx_glosses[term]).strip(),
+                    "source": "ollama_context",
+                }
+            elif term in global_glosses:
+                merged[term] = {
+                    "gloss": global_glosses[term]["gloss"],
+                    "source": "ollama_cached",
+                }
+            else:
+                lex = lookup_lexicon_gloss(term)
+                if lex:
+                    merged[term] = {
+                        "gloss": lex,
+                        "source": "math_lexicon",
+                    }
+        return merged
+
+    # ------------------------------------------------------------------
     # Question, Options, Solution & Token Gloss Translation Cache
     # ------------------------------------------------------------------
     def get_cached_question_translation(self, qid: int) -> Optional[Dict[str, Any]]:
@@ -285,12 +394,13 @@ class XES3G5MTranslator:
         }
 
     def get_cache_stats(self) -> Dict[str, int]:
-        """Return total cached KC and question translation counts."""
+        """Return total cached KC, question, and token gloss translation counts."""
         with self._db_lock:
             with self._connect() as conn:
                 n_kc = int(conn.execute("SELECT COUNT(*) FROM kc_translations").fetchone()[0])
                 n_q = int(conn.execute("SELECT COUNT(*) FROM question_translations").fetchone()[0])
-        return {"cached_kcs": n_kc, "cached_questions": n_q}
+                n_tok = int(conn.execute("SELECT COUNT(*) FROM token_glosses").fetchone()[0])
+        return {"cached_kcs": n_kc, "cached_questions": n_q, "cached_tokens": n_tok}
 
     def _translate_missing_token_glosses(
         self,
@@ -299,29 +409,92 @@ class XES3G5MTranslator:
         context_en: str,
     ) -> Dict[str, str]:
         """Translate short Chinese tokens/keywords from attention maps into English glosses."""
-        clean_tokens = [t for t in dict.fromkeys(zh_tokens) if t and any("\u4e00" <= c <= "\u9fff" for c in t)]
+        clean_tokens = [t.strip() for t in dict.fromkeys(zh_tokens) if t and contains_hanzi(t)]
         if not clean_tokens:
             return {}
         prompt = (
             "Provide concise English mathematical glosses (1-4 words each) for the Chinese tokens/phrases "
             "extracted from this math problem.\n"
-            f"Chinese context: {context_zh[:350]}\n"
-            f"English context: {context_en[:350]}\n"
+            f"Chinese context: {context_zh[:400]}\n"
+            f"English context: {context_en[:400]}\n"
             f"Tokens JSON array: {json.dumps(clean_tokens, ensure_ascii=False)}\n"
             'Return strictly valid JSON: {"glosses": {"<zh_token>": "<english_gloss>"}}'
         )
         try:
-            parsed = self._call_ollama(prompt, num_predict=400, timeout=25.0)
+            parsed = self._call_ollama(prompt, num_predict=550, timeout=25.0)
             gloss_map = parsed.get("glosses", parsed)
             if isinstance(gloss_map, dict):
-                return {
+                cleaned = {
                     str(k): str(v).strip()
                     for k, v in gloss_map.items()
                     if str(k) in clean_tokens and str(v).strip()
                 }
+                if cleaned:
+                    self._save_global_token_glosses(cleaned, provider=f"ollama:{self.model}")
+                return cleaned
         except Exception:
             pass
         return {}
+
+    def translate_tokens_on_demand(
+        self,
+        terms_zh: List[str],
+        qid: Optional[int] = None,
+        context_zh: str = "",
+        context_en: str = "",
+    ) -> Dict[str, Any]:
+        """
+        Resolve English glosses for hovered Chinese tokens/compound spans:
+        1. Checks per-question SQLite cache, global `token_glosses`, and offline math lexicon.
+        2. For any terms missing from both SQLite caches and offline lexicon, calls local Ollama
+           with problem context and persists results to SQLite for future 0ms lookups.
+        3. Never fails hard when Ollama is offline.
+        """
+        clean_terms = [t.strip() for t in dict.fromkeys(terms_zh) if t and t.strip() and contains_hanzi(t)][:25]
+        if not clean_terms:
+            return {"status": "ok", "glosses": {}}
+
+        cached_q = self.get_cached_question_translation(int(qid)) if qid is not None else None
+        merged = self.get_merged_gloss_map(qid, clean_terms, cached_question_trans=cached_q)
+
+        # Call Ollama for terms absent from SQLite caches (prioritizing terms not in lexicon,
+        # or terms missing contextual disambiguation when Ollama is fast & online)
+        ctx_glosses = dict((cached_q or {}).get("token_glosses") or {})
+        global_glosses = self.get_cached_token_glosses(clean_terms)
+        missing_all = [t for t in clean_terms if t not in ctx_glosses and t not in global_glosses]
+        missing_hard = [t for t in missing_all if lookup_lexicon_gloss(t) is None]
+
+        # Translate uncached non-lexicon terms (and up to 6 remaining uncached terms for context)
+        to_query = missing_hard or missing_all[:6]
+        ollama_ok = True
+        if to_query:
+            new_glosses = self._translate_missing_token_glosses(
+                to_query,
+                context_zh=context_zh,
+                context_en=context_en or ((cached_q or {}).get("content_en") or ""),
+            )
+            if new_glosses:
+                if cached_q is not None and qid is not None:
+                    ctx_glosses.update(new_glosses)
+                    with self._db_lock:
+                        with self._connect() as conn:
+                            conn.execute(
+                                "UPDATE question_translations SET token_glosses_json = ?, updated_at = ? WHERE qid = ?",
+                                (json.dumps(ctx_glosses, ensure_ascii=False), time.time(), int(qid)),
+                            )
+                            conn.commit()
+                for k, v in new_glosses.items():
+                    merged[k] = {
+                        "gloss": v,
+                        "source": "ollama_context" if cached_q is not None else "ollama_cached",
+                    }
+            else:
+                ollama_ok = False
+
+        return {
+            "status": "ok" if (merged or ollama_ok) else "unavailable",
+            "glosses": merged,
+        }
 
     def translate_question(
         self,
@@ -332,7 +505,7 @@ class XES3G5MTranslator:
     ) -> Dict[str, Any]:
         """
         Translate a Chinese XES3G5M question, its options, answer, solution analysis,
-        KC terms, and optional top attended Chinese tokens into academic English.
+        KC terms, and up to 35 attended Chinese tokens/word spans into academic English.
         """
         qid = int(qid)
         kc_terms = question_raw.get("kc_terms_zh", [])
@@ -341,9 +514,9 @@ class XES3G5MTranslator:
 
         cached = None if force else self.get_cached_question_translation(qid)
         req_tokens = [
-            t for t in dict.fromkeys(top_zh_tokens or [])
-            if t and any("\u4e00" <= c <= "\u9fff" for c in t)
-        ]
+            t.strip() for t in dict.fromkeys(top_zh_tokens or [])
+            if t and t.strip() and contains_hanzi(t)
+        ][:35]
 
         if cached is not None:
             # Lazily fill any newly requested token glosses without re-translating the whole question
@@ -388,7 +561,7 @@ class XES3G5MTranslator:
         )
 
         try:
-            parsed = self._call_ollama(prompt, num_predict=1100, timeout=60.0)
+            parsed = self._call_ollama(prompt, num_predict=1300, timeout=60.0)
             content_en = _repair_json_latex(str(parsed.get("content_en", "")).strip())
             if not content_en:
                 raise ValueError("Empty content_en returned by Ollama")
@@ -409,6 +582,9 @@ class XES3G5MTranslator:
 
             now = time.time()
             provider = f"ollama:{self.model}"
+            if token_glosses:
+                self._save_global_token_glosses(token_glosses, provider=provider)
+
             with self._db_lock:
                 with self._connect() as conn:
                     conn.execute(

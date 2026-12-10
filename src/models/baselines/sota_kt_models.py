@@ -539,7 +539,7 @@ class SOTABaselineTrainer:
         device: Optional[Union[str, torch.device]] = None,
         precision: str = "fp32",
         grad_accum_steps: int = 1,
-        save_dir: str = "outputs/checkpoints/sota_baseline",
+        save_dir: str = "outputs/checkpoints/sota_baselines",
         logger: Optional[Any] = None,
     ):
         if device is None:

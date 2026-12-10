@@ -154,7 +154,12 @@ def main():
         else "configs/train_pykt.yaml"
     )
     train_cfg = load_yaml_config(train_config_path) if os.path.exists(train_config_path) else {}
-    paths = resolve_dataset_paths(dataset_key=dataset_key, dataset_cfg=dataset_cfg, train_cfg=train_cfg)
+    paths = resolve_dataset_paths(
+        dataset_key=dataset_key,
+        dataset_cfg=dataset_cfg,
+        train_cfg=train_cfg,
+        model_family="pykt_baselines",
+    )
 
     log_dir = paths["log_dir"]
     os.makedirs(log_dir, exist_ok=True)

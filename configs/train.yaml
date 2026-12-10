@@ -12,5 +12,5 @@ warmup_epochs: 2
 eta_min: 1e-5
 seed: 42
 device: "auto"
-save_dir: "outputs/checkpoints/mg_mmkt_fold0"
-log_dir: "outputs/logs"
+save_dir: "outputs/checkpoints/mg_mmkt/xes3g5m/mg_mmkt_fold0"
+log_dir: "outputs/logs/mg_mmkt/xes3g5m"

@@ -14,7 +14,7 @@ Performs:
    - Level 3: Implicit cognitive demand attribution (concept cosine, algorithmic demand cosine, diagnosis).
 
 Usage:
-    conda run -n kt-research-env python scripts/evaluate_mg_mmkt_v2.py --checkpoint outputs/checkpoints/mg_mmkt_v2_fold0/best_model.pt
+    conda run -n kt-research-env python scripts/evaluate_mg_mmkt_v2.py --checkpoint outputs/checkpoints/mg_mmkt_v2/xes3g5m/v2_full_5fold/mg_mmkt_v2_fold0/best_model.pt
 """
 
 import argparse

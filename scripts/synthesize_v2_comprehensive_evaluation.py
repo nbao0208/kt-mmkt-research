@@ -12,7 +12,7 @@ Extracts:
 3. Direct Benchmarking against MG-MMKT v1 across all dimensions.
 4. Statistical Significance Testing (Paired t-test & Wilcoxon signed-rank test).
 5. Aggregates 3-Level Explainability (Modality attribution, Head decay rates, Cognitive demand).
-6. Serializes outputs to outputs/reports/v2_full_5fold/comprehensive_v2_evaluation.json.
+6. Serializes outputs to outputs/reports/mg_mmkt_v2/xes3g5m/v2_full_5fold/comprehensive_v2_evaluation.json.
 """
 
 import os
@@ -169,32 +169,32 @@ def main():
     models_to_eval = {
         "v2_full": {
             "name": "MG-MMKT v2 (Full Model)",
-            "dir": "outputs/checkpoints/v2_full_5fold",
+            "dir": "outputs/checkpoints/mg_mmkt_v2/xes3g5m/v2_full_5fold",
             "desc": "Full proposed architecture with all 7 synergistic components",
         },
         "ablation2_wolupi": {
             "name": "Ablation 2: w/o LUPI Distillation",
-            "dir": "outputs/checkpoints/ablation2_wolupi_5fold",
+            "dir": "outputs/checkpoints/mg_mmkt_v2/xes3g5m/ablation2_wolupi_5fold",
             "desc": "Without privileged solution cognitive distillation (L_priv = 0)",
         },
         "ablation3_wodualpath": {
             "name": "Ablation 3: w/o Dual-Pathway History",
-            "dir": "outputs/checkpoints/ablation3_wodualpath_5fold",
+            "dir": "outputs/checkpoints/mg_mmkt_v2/xes3g5m/ablation3_wodualpath_5fold",
             "desc": "Single shared interaction MLP (No separate Remedial vs Mastery paths)",
         },
         "ablation4_woglu": {
             "name": "Ablation 4: w/o GLU & Post-Fusion Residual FFN",
-            "dir": "outputs/checkpoints/ablation4_woglu_5fold",
+            "dir": "outputs/checkpoints/mg_mmkt_v2/xes3g5m/ablation4_woglu_5fold",
             "desc": "Without channel-wise GLU feature gates and post-fusion cross-dimension FFN",
         },
         "ablation5_woforgetting": {
             "name": "Ablation 5: w/o Relative Monotonic Forgetting",
-            "dir": "outputs/checkpoints/ablation5_woforgetting_5fold",
+            "dir": "outputs/checkpoints/mg_mmkt_v2/xes3g5m/ablation5_woforgetting_5fold",
             "desc": "Standard attention without head-specific relative temporal decay (theta_h = 0)",
         },
         "ablation6_wostruct": {
             "name": "Ablation 6: w/o Structural Decoupling ID-KC",
-            "dir": "outputs/checkpoints/ablation6_wostruct_5fold",
+            "dir": "outputs/checkpoints/mg_mmkt_v2/xes3g5m/ablation6_wostruct_5fold",
             "desc": "Without frequency-conditioned gating, ID dropout, and KC imputation",
         },
     }
@@ -295,7 +295,7 @@ def main():
     all_l3_cog_cos = []
 
     for f in range(5):
-        eval_json = os.path.join("outputs/checkpoints/v2_full_5fold", f"mg_mmkt_v2_fold{f}", "test_evaluation_report.json")
+        eval_json = os.path.join("outputs/checkpoints/mg_mmkt_v2/xes3g5m/v2_full_5fold", f"mg_mmkt_v2_fold{f}", "test_evaluation_report.json")
         if os.path.exists(eval_json):
             with open(eval_json) as jf:
                 f_data = json.load(jf)
@@ -385,7 +385,7 @@ def main():
     # 7. Comparison with MG-MMKT v1 Benchmark
     logger.info("Comparing with MG-MMKT v1 benchmark...")
     v1_benchmark = {}
-    v1_json_path = "outputs/reports/comprehensive_test_evaluation.json"
+    v1_json_path = "outputs/reports/mg_mmkt/xes3g5m/comprehensive_test_evaluation.json"
     if os.path.exists(v1_json_path):
         with open(v1_json_path) as jf:
             v1_raw = json.load(jf)
@@ -449,7 +449,7 @@ def main():
         "explainability": explainability_aggregate,
     }
 
-    out_json_path = "outputs/reports/v2_full_5fold/comprehensive_v2_evaluation.json"
+    out_json_path = "outputs/reports/mg_mmkt_v2/xes3g5m/v2_full_5fold/comprehensive_v2_evaluation.json"
     os.makedirs(os.path.dirname(out_json_path), exist_ok=True)
     with open(out_json_path, "w", encoding="utf-8") as jf:
         json.dump(final_payload, jf, indent=2)

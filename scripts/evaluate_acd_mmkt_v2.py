@@ -13,7 +13,7 @@ Performs:
 5. 4-Tier Explainability Diagnostic report extraction and Markdown serialization.
 
 Usage:
-    conda run -n kt-research-env python scripts/evaluate_acd_mmkt_v2.py --checkpoint outputs/checkpoints/acd_mmkt_v2_fold0/best_model.pt
+    conda run -n kt-research-env python scripts/evaluate_acd_mmkt_v2.py --checkpoint outputs/checkpoints/acd_mmkt_v2/xes3g5m/acd_mmkt_v2_fold0/best_model.pt
 """
 
 import argparse

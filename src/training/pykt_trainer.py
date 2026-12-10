@@ -73,9 +73,12 @@ class PyKTTrainer:
         self.patience = self.train_config.get("patience", 10)
         self.max_grad_norm = float(self.train_config.get("max_grad_norm", 1.0))
 
-        # Output paths
-        base_save_dir = self.train_config.get("save_dir", "outputs/checkpoints")
-        self.save_dir = os.path.join(base_save_dir, f"{self.model_name}_fold{self.fold}")
+        # Output paths (grouped by baseline architecture inside base_save_dir)
+        base_save_dir = self.train_config.get("save_dir", "outputs/checkpoints/pykt_baselines/xes3g5m")
+        if os.path.basename(os.path.normpath(base_save_dir)) == self.model_name:
+            self.save_dir = os.path.join(base_save_dir, f"{self.model_name}_fold{self.fold}")
+        else:
+            self.save_dir = os.path.join(base_save_dir, self.model_name, f"{self.model_name}_fold{self.fold}")
         os.makedirs(self.save_dir, exist_ok=True)
 
         # Initialize baseline model directly from pyKT

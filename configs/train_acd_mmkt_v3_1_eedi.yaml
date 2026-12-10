@@ -3,10 +3,10 @@ val_fold: 0
 seed: 42
 dataset_name: "Eedi"
 data_dir: "data/processed/Eedi"
-checkpoint_dir: "outputs/checkpoints/eedi"
-output_report_dir: "outputs/reports/eedi"
+checkpoint_dir: "outputs/checkpoints/acd_mmkt_v3_1/eedi"
+output_report_dir: "outputs/reports/acd_mmkt_v3_1/eedi"
 save_dir: null
-log_dir: "outputs/logs/eedi"
+log_dir: "outputs/logs/acd_mmkt_v3_1/eedi"
 
 # Eedi-specific Post-Response Diagnostic Vector mode
 post_diag_mode: "diagnostic"

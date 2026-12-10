@@ -9,7 +9,7 @@ Features:
 3. Eval-only mode to evaluate and synthesize existing fold checkpoints.
 4. Computes 5-Fold Single-Model Mean +- Std and 5-Fold Soft Ensemble (pyKT standard).
 5. Compares performance directly with MG-MMKT v1 benchmark.
-6. Outputs comprehensive Markdown and JSON reports to outputs/reports/.
+6. Outputs comprehensive Markdown and JSON reports to outputs/reports/mg_mmkt_v2/xes3g5m/.
 
 Usage:
     conda run -n kt-research-env python scripts/run_5fold_mg_mmkt_v2.py --num-epochs 30
@@ -49,8 +49,8 @@ def parse_args():
     parser.add_argument("--lr", type=float, default=None, help="Learning rate")
     parser.add_argument("--device", type=str, default="auto", help="Compute device ('cuda', 'mps', 'cpu', or 'auto')")
     parser.add_argument("--dual-gpu", action="store_true", help="Enable Asynchronous Dual-GPU scheduling (cuda:0 folds 0,1,2 + cuda:1 folds 3,4)")
-    parser.add_argument("--save-base-dir", type=str, default="outputs/checkpoints", help="Base directory for fold checkpoints")
-    parser.add_argument("--output-report-dir", type=str, default="outputs/reports", help="Directory for summary reports")
+    parser.add_argument("--save-base-dir", type=str, default="outputs/checkpoints/mg_mmkt_v2/xes3g5m", help="Base directory for fold checkpoints")
+    parser.add_argument("--output-report-dir", type=str, default="outputs/reports/mg_mmkt_v2/xes3g5m", help="Directory for summary reports")
     parser.add_argument("--eval-only", action="store_true", help="Only evaluate existing fold checkpoints without re-training")
     parser.add_argument("--num-workers", type=int, default=None, help="Number of DataLoader workers (default: 0)")
     parser.add_argument("--worker-only", action="store_true", help="Internal flag: worker only executes assigned folds")

@@ -21,7 +21,7 @@ Usage:
     conda run -n kt-research-env python scripts/run_5fold_acd_mmkt_v2.py --dual-gpu --num-epochs 50
 
     # Evaluate existing checkpoints and build ensemble
-    conda run -n kt-research-env python scripts/run_5fold_acd_mmkt_v2.py --eval-only --checkpoint-dir outputs/checkpoints
+    conda run -n kt-research-env python scripts/run_5fold_acd_mmkt_v2.py --eval-only --checkpoint-dir outputs/checkpoints/acd_mmkt_v2/xes3g5m
 """
 
 import argparse
@@ -60,8 +60,8 @@ def parse_args():
     parser.add_argument("--device", type=str, default="auto", help="Compute device ('cuda', 'xla', 'mps', 'cpu', or 'auto')")
     parser.add_argument("--dual-gpu", action="store_true", help="Enable Dual-GPU scheduling (cuda:0 folds 0,1,2 + cuda:1 folds 3,4)")
     parser.add_argument("--multi-tpu", action="store_true", help="Enable Multi-TPU core parallel execution across folds (TPU v5e-8)")
-    parser.add_argument("--checkpoint-dir", type=str, default="outputs/checkpoints", help="Base directory for checkpoints")
-    parser.add_argument("--output-report-dir", type=str, default="outputs/reports", help="Directory for summary reports")
+    parser.add_argument("--checkpoint-dir", type=str, default="outputs/checkpoints/acd_mmkt_v2/xes3g5m", help="Base directory for checkpoints")
+    parser.add_argument("--output-report-dir", type=str, default="outputs/reports/acd_mmkt_v2/xes3g5m", help="Directory for summary reports")
     parser.add_argument("--eval-only", action="store_true", help="Only evaluate existing fold checkpoints without retraining")
     parser.add_argument("--skip-stage1", action="store_true", help="Skip Stage 1 pre-training")
     parser.add_argument("--profile", type=str, choices=["m1_pro", "dual_gpu_5060ti", "dual_gpu_3060", "kaggle_t4", "kaggle_tpu_v5e", "colab_t4", "colab_l4", "colab_a100", "colab_tpu_v5e", "colab_tpu_v6e"], default=None, help="Hardware profile")

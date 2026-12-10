@@ -16,12 +16,12 @@ echo "==========================================================================
 echo ">>> BẮT ĐẦU CHUỖI HUẤN LUYỆN QUA ĐÊM ACD-MMKT: $START_TIME"
 echo "=========================================================================="
 
-mkdir -p outputs/reports/acd_mmkt_full
-mkdir -p outputs/reports/acd_ablation2
-mkdir -p outputs/reports/acd_ablation3
-mkdir -p outputs/reports/acd_ablation4
-mkdir -p outputs/reports/acd_ablation5
-mkdir -p outputs/checkpoints
+mkdir -p outputs/reports/acd_mmkt/xes3g5m/acd_mmkt_full
+mkdir -p outputs/reports/acd_mmkt/xes3g5m/acd_ablation2
+mkdir -p outputs/reports/acd_mmkt/xes3g5m/acd_ablation3
+mkdir -p outputs/reports/acd_mmkt/xes3g5m/acd_ablation4
+mkdir -p outputs/reports/acd_mmkt/xes3g5m/acd_ablation5
+mkdir -p outputs/checkpoints/acd_mmkt/xes3g5m
 
 # 0. Xác định Python runtime chuẩn theo quy định Conda kt-research-env
 if [ -f "/opt/miniconda3/envs/kt-research-env/bin/python" ]; then
@@ -58,7 +58,7 @@ $PYTHON_EXEC scripts/train_acd_mmkt.py \
     --device "$DEVICE" \
     --precision "$PRECISION" \
     --num-epochs 30 \
-    --save-dir outputs/checkpoints/acd_mmkt_fold0
+    --save-dir outputs/checkpoints/acd_mmkt/xes3g5m/acd_mmkt_fold0
 
 # ------------------------------------------------------------------------------
 # BƯỚC 2: Đánh giá chi tiết tập Test và xuất báo cáo giải thích 3 cấp độ
@@ -66,11 +66,11 @@ $PYTHON_EXEC scripts/train_acd_mmkt.py \
 echo ""
 echo ">>> [2/5] Đánh giá trên tập Test độc lập và xuất báo cáo giải thích 3 cấp độ..."
 $PYTHON_EXEC scripts/evaluate_acd_mmkt.py \
-    --checkpoint outputs/checkpoints/acd_mmkt_fold0/best_model.pt \
+    --checkpoint outputs/checkpoints/acd_mmkt/xes3g5m/acd_mmkt_fold0/best_model.pt \
     --val-fold 0 \
     --device "$DEVICE" \
-    --output-report outputs/reports/acd_mmkt_full/eval_fold0_detailed.json \
-    --explain-output-md outputs/reports/acd_mmkt_full/sample_explanation.md
+    --output-report outputs/reports/acd_mmkt/xes3g5m/acd_mmkt_full/eval_fold0_detailed.json \
+    --explain-output-md outputs/reports/acd_mmkt/xes3g5m/acd_mmkt_full/sample_explanation.md
 
 # ------------------------------------------------------------------------------
 # BƯỚC 3: Chạy 5-Fold Cross Validation chuẩn pyKT cho ACD-MMKT Full
@@ -83,16 +83,16 @@ $PYTHON_EXEC scripts/run_5fold_acd_mmkt.py \
     --folds 1 2 3 4 \
     --device "$DEVICE" \
     --num-epochs 30 \
-    --checkpoint-dir outputs/checkpoints \
-    --output-report-dir outputs/reports/acd_mmkt_full
+    --checkpoint-dir outputs/checkpoints/acd_mmkt/xes3g5m \
+    --output-report-dir outputs/reports/acd_mmkt/xes3g5m/acd_mmkt_full
 
 # Đánh giá tổng hợp toàn diện trên cả 5 Folds [0, 1, 2, 3, 4]
 echo ">>> Tổng hợp bảng kết quả 5-Fold CV (Mean ± Std)..."
 $PYTHON_EXEC scripts/run_5fold_acd_mmkt.py \
     --eval-only \
     --folds 0 1 2 3 4 \
-    --checkpoint-dir outputs/checkpoints \
-    --output-report-dir outputs/reports/acd_mmkt_full
+    --checkpoint-dir outputs/checkpoints/acd_mmkt/xes3g5m \
+    --output-report-dir outputs/reports/acd_mmkt/xes3g5m/acd_mmkt_full
 
 # ------------------------------------------------------------------------------
 # BƯỚC 4: Huấn luyện 4 biến thể Nghiên cứu Cắt bỏ (Ablation 2, 3, 4, 5) trên Fold 0
@@ -107,7 +107,7 @@ $PYTHON_EXEC scripts/train_acd_mmkt.py \
     --device "$DEVICE" \
     --precision "$PRECISION" \
     --num-epochs 30 \
-    --save-dir outputs/checkpoints/acd_ablation2_fold0
+    --save-dir outputs/checkpoints/acd_mmkt/xes3g5m/acd_ablation2_fold0
 
 echo "--- 4.2 Huấn luyện Ablation 3: w/o Fine-Grained Alignment (Global Pooling) ---"
 $PYTHON_EXEC scripts/train_acd_mmkt.py \
@@ -116,7 +116,7 @@ $PYTHON_EXEC scripts/train_acd_mmkt.py \
     --device "$DEVICE" \
     --precision "$PRECISION" \
     --num-epochs 30 \
-    --save-dir outputs/checkpoints/acd_ablation3_fold0
+    --save-dir outputs/checkpoints/acd_mmkt/xes3g5m/acd_ablation3_fold0
 
 echo "--- 4.3 Huấn luyện Ablation 4: w/o Hypergraph & Rasch Decomposition ---"
 $PYTHON_EXEC scripts/train_acd_mmkt.py \
@@ -125,7 +125,7 @@ $PYTHON_EXEC scripts/train_acd_mmkt.py \
     --device "$DEVICE" \
     --precision "$PRECISION" \
     --num-epochs 30 \
-    --save-dir outputs/checkpoints/acd_ablation4_fold0
+    --save-dir outputs/checkpoints/acd_mmkt/xes3g5m/acd_ablation4_fold0
 
 echo "--- 4.4 Huấn luyện Ablation 5: w/o DeepIRT Readout (Black-box MLP) ---"
 $PYTHON_EXEC scripts/train_acd_mmkt.py \
@@ -134,7 +134,7 @@ $PYTHON_EXEC scripts/train_acd_mmkt.py \
     --device "$DEVICE" \
     --precision "$PRECISION" \
     --num-epochs 30 \
-    --save-dir outputs/checkpoints/acd_ablation5_fold0
+    --save-dir outputs/checkpoints/acd_mmkt/xes3g5m/acd_ablation5_fold0
 
 # ------------------------------------------------------------------------------
 # BƯỚC 5: Đánh giá độc lập 4 biến thể Ablation và xuất báo cáo đối sánh
@@ -143,28 +143,28 @@ echo ""
 echo ">>> [5/5] Đánh giá độc lập 4 biến thể Ablation trên tập Test..."
 
 $PYTHON_EXEC scripts/evaluate_acd_mmkt.py \
-    --checkpoint outputs/checkpoints/acd_ablation2_fold0/best_model.pt \
+    --checkpoint outputs/checkpoints/acd_mmkt/xes3g5m/acd_ablation2_fold0/best_model.pt \
     --val-fold 0 \
     --device "$DEVICE" \
-    --output-report outputs/reports/acd_ablation2/eval_fold0.json
+    --output-report outputs/reports/acd_mmkt/xes3g5m/acd_ablation2/eval_fold0.json
 
 $PYTHON_EXEC scripts/evaluate_acd_mmkt.py \
-    --checkpoint outputs/checkpoints/acd_ablation3_fold0/best_model.pt \
+    --checkpoint outputs/checkpoints/acd_mmkt/xes3g5m/acd_ablation3_fold0/best_model.pt \
     --val-fold 0 \
     --device "$DEVICE" \
-    --output-report outputs/reports/acd_ablation3/eval_fold0.json
+    --output-report outputs/reports/acd_mmkt/xes3g5m/acd_ablation3/eval_fold0.json
 
 $PYTHON_EXEC scripts/evaluate_acd_mmkt.py \
-    --checkpoint outputs/checkpoints/acd_ablation4_fold0/best_model.pt \
+    --checkpoint outputs/checkpoints/acd_mmkt/xes3g5m/acd_ablation4_fold0/best_model.pt \
     --val-fold 0 \
     --device "$DEVICE" \
-    --output-report outputs/reports/acd_ablation4/eval_fold0.json
+    --output-report outputs/reports/acd_mmkt/xes3g5m/acd_ablation4/eval_fold0.json
 
 $PYTHON_EXEC scripts/evaluate_acd_mmkt.py \
-    --checkpoint outputs/checkpoints/acd_ablation5_fold0/best_model.pt \
+    --checkpoint outputs/checkpoints/acd_mmkt/xes3g5m/acd_ablation5_fold0/best_model.pt \
     --val-fold 0 \
     --device "$DEVICE" \
-    --output-report outputs/reports/acd_ablation5/eval_fold0.json
+    --output-report outputs/reports/acd_mmkt/xes3g5m/acd_ablation5/eval_fold0.json
 
 echo ""
 echo "=========================================================================="

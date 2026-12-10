@@ -3,7 +3,7 @@ CLI Entry Point for Running the Local Post-Hoc Validation Suite on ACD-MMKTv3.
 
 Runs all non-training diagnostic, psychometric, statistical, monotonicity,
 linear-probing, and ERASER faithfulness checks on Eedi and/or XES3G5M and
-persists structured JSON results to outputs/reports/local_validation/.
+persists structured JSON results to outputs/reports/acd_mmkt_v3/local_validation/.
 
 Usage:
     conda run -n kt-research-env python scripts/run_local_comprehensive_validation.py --dataset both
@@ -25,7 +25,7 @@ def parse_args():
     parser.add_argument("--device", type=str, default="cpu", help="Compute device ('cpu', 'mps', 'auto')")
     parser.add_argument("--n-bootstrap", type=int, default=2000, help="Number of student-clustered bootstrap replicates")
     parser.add_argument("--max-mono-windows-xes", type=int, default=500, help="Stratified windows for XES3G5M exact autograd audit")
-    parser.add_argument("--out-dir", type=str, default="outputs/reports/local_validation")
+    parser.add_argument("--out-dir", type=str, default="outputs/reports/acd_mmkt_v3/local_validation")
     return parser.parse_args()
 
 

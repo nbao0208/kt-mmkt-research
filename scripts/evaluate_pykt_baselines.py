@@ -109,38 +109,45 @@ def load_mmkt_reference_results(
 ) -> Dict[str, Any]:
     """Load reference 5-fold evaluation metrics dynamically from disk reports."""
     refs: Dict[str, Any] = {}
+    reports_root = "outputs/reports"
 
     if dataset_key == "eedi":
         comp_path = os.path.join(
-            reports_dir, f"acd_mmkt_v3_modality_ablation_study_comprehensive{split_tag}.json"
+            reports_root, "acd_mmkt_v3", "eedi", f"acd_mmkt_v3_modality_ablation_study_comprehensive{split_tag}.json"
         )
+        if not os.path.exists(comp_path):
+            comp_path = os.path.join(
+                reports_dir, f"acd_mmkt_v3_modality_ablation_study_comprehensive{split_tag}.json"
+            )
         if os.path.exists(comp_path):
             with open(comp_path, "r", encoding="utf-8") as f:
                 refs["acd_v3_comp"] = json.load(f)
 
-        v3_5fold_path = os.path.join(reports_dir, f"acd_mmkt_v3_5fold_report{split_tag}.json")
+        v3_5fold_path = os.path.join(reports_root, "acd_mmkt_v3", "eedi", f"acd_mmkt_v3_5fold_report{split_tag}.json")
+        if not os.path.exists(v3_5fold_path):
+            v3_5fold_path = os.path.join(reports_dir, f"acd_mmkt_v3_5fold_report{split_tag}.json")
         if os.path.exists(v3_5fold_path):
             with open(v3_5fold_path, "r", encoding="utf-8") as f:
                 refs["acd_v3_5fold"] = json.load(f)
         return refs
 
     # XES3G5M reference reports
-    mg_v1_path = os.path.join(reports_dir, "full_model", "5fold_summary.json")
+    mg_v1_path = os.path.join(reports_root, "mg_mmkt", "xes3g5m", "full_model", "5fold_summary.json")
     if os.path.exists(mg_v1_path):
         with open(mg_v1_path, "r", encoding="utf-8") as f:
             refs["mg_mmkt"] = json.load(f)
 
-    mg_v2_path = os.path.join(reports_dir, "v2_full_5fold", "mg_mmkt_v2_5fold_summary.json")
+    mg_v2_path = os.path.join(reports_root, "mg_mmkt_v2", "xes3g5m", "v2_full_5fold", "mg_mmkt_v2_5fold_summary.json")
     if os.path.exists(mg_v2_path):
         with open(mg_v2_path, "r", encoding="utf-8") as f:
             refs["mg_mmkt_v2"] = json.load(f)
 
-    v1_comp_path = os.path.join(reports_dir, "comprehensive_test_evaluation.json")
+    v1_comp_path = os.path.join(reports_root, "mg_mmkt", "xes3g5m", "comprehensive_test_evaluation.json")
     if os.path.exists(v1_comp_path):
         with open(v1_comp_path, "r", encoding="utf-8") as f:
             refs["mg_mmkt_comp"] = json.load(f)
 
-    v2_comp_path = os.path.join(reports_dir, "v2_full_5fold", "comprehensive_v2_evaluation.json")
+    v2_comp_path = os.path.join(reports_root, "mg_mmkt_v2", "xes3g5m", "v2_full_5fold", "comprehensive_v2_evaluation.json")
     if os.path.exists(v2_comp_path):
         with open(v2_comp_path, "r", encoding="utf-8") as f:
             refs["mg_mmkt_v2_comp"] = json.load(f)
@@ -165,7 +172,10 @@ def evaluate_model_family(
     num_parameters = 0
 
     for f in range(5):
-        ckpt_dir = os.path.join(checkpoints_dir, f"{model_name}_fold{f}")
+        if os.path.basename(os.path.normpath(checkpoints_dir)) == model_name:
+            ckpt_dir = os.path.join(checkpoints_dir, f"{model_name}_fold{f}")
+        else:
+            ckpt_dir = os.path.join(checkpoints_dir, model_name, f"{model_name}_fold{f}")
         ckpt_path = os.path.join(ckpt_dir, "best_model.pt")
         preds_save_path = os.path.join(ckpt_dir, f"test_preds{split_tag}.npy")
 
@@ -598,6 +608,7 @@ def main():
         train_cfg=train_cfg,
         checkpoint_dir=args.checkpoints_dir,
         output_report_dir=args.reports_dir,
+        model_family="pykt_baselines",
     )
     checkpoints_dir = paths["checkpoint_dir"]
     reports_dir = paths["output_report_dir"]

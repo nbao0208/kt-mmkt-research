@@ -119,7 +119,12 @@ def main():
 
     model_cfg = load_yaml_config(args.config_model)
     train_cfg = load_yaml_config(config_train_path)
-    paths = resolve_dataset_paths(dataset_key=dataset_key, dataset_cfg=dataset_cfg, train_cfg=train_cfg)
+    paths = resolve_dataset_paths(
+        dataset_key=dataset_key,
+        dataset_cfg=dataset_cfg,
+        train_cfg=train_cfg,
+        model_family="acd_mmkt_v3_1",
+    )
 
     if args.profile and "profiles" in train_cfg and args.profile in train_cfg["profiles"]:
         for k, v in train_cfg["profiles"][args.profile].items():
@@ -210,7 +215,7 @@ def main():
 
     # 3. Load or fit leak-free 2PL-IRT targets strictly on training folds (folds != val_fold)
     irt_cache_path = args.irt_cache_path or os.path.join(
-        "outputs/reports/local_validation",
+        "outputs/reports/acd_mmkt_v3/local_validation",
         f"{dataset_key}_fold{val_fold}_offline_2pl_irt.pt",
     )
     irt_device = torch.device(device_arg) if device_arg else torch.device("cuda:0" if torch.cuda.is_available() else "cpu")

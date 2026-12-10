@@ -81,7 +81,7 @@ def main():
     batch_size = args.batch_size if args.batch_size is not None else train_cfg.get("batch_size", 64)
     lr = args.lr if args.lr is not None else float(train_cfg.get("lr", 1e-3))
     seed = args.seed if args.seed is not None else train_cfg.get("seed", 42)
-    save_dir = args.save_dir if args.save_dir is not None else train_cfg.get("save_dir", f"outputs/checkpoints/mg_mmkt_v2_fold{val_fold}")
+    save_dir = args.save_dir if args.save_dir is not None else train_cfg.get("save_dir", f"outputs/checkpoints/mg_mmkt_v2/xes3g5m/mg_mmkt_v2_fold{val_fold}")
     num_workers = args.num_workers if args.num_workers is not None else train_cfg.get("num_workers", 0)
     warmup_epochs = train_cfg.get("warmup_epochs", 2)
     eta_min = float(train_cfg.get("eta_min", 1e-5))

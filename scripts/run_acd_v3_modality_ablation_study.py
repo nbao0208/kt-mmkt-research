@@ -1303,12 +1303,49 @@ def main():
         b_aucs = []
         b_params = 0
         for f in args.folds:
-            if b in ["dkt", "dkvmn", "sakt", "mg_mmkt"]:
-                p_file = os.path.join(pipeline.checkpoints_base, f"{b}_fold{f}", f"test_preds{pipeline.split_tag}.npy")
-                ckpt_file = os.path.join(pipeline.checkpoints_base, f"{b}_fold{f}", "best_model.pt")
+            if b in ["dkt", "dkvmn", "sakt"]:
+                p_file = os.path.join(
+                    "outputs/checkpoints/pykt_baselines",
+                    pipeline.dataset_key,
+                    b,
+                    f"{b}_fold{f}",
+                    f"test_preds{pipeline.split_tag}.npy",
+                )
+                ckpt_file = os.path.join(
+                    "outputs/checkpoints/pykt_baselines",
+                    pipeline.dataset_key,
+                    b,
+                    f"{b}_fold{f}",
+                    "best_model.pt",
+                )
+            elif b == "mg_mmkt":
+                p_file = os.path.join(
+                    "outputs/checkpoints/mg_mmkt",
+                    pipeline.dataset_key,
+                    f"mg_mmkt_fold{f}",
+                    f"test_preds{pipeline.split_tag}.npy",
+                )
+                ckpt_file = os.path.join(
+                    "outputs/checkpoints/mg_mmkt",
+                    pipeline.dataset_key,
+                    f"mg_mmkt_fold{f}",
+                    "best_model.pt",
+                )
             else:
-                p_file = os.path.join(pipeline.checkpoints_base, "v2_full_5fold", f"mg_mmkt_v2_fold{f}", f"test_preds{pipeline.split_tag}.npy")
-                ckpt_file = os.path.join(pipeline.checkpoints_base, "v2_full_5fold", f"mg_mmkt_v2_fold{f}", "best_model.pt")
+                p_file = os.path.join(
+                    "outputs/checkpoints/mg_mmkt_v2",
+                    pipeline.dataset_key,
+                    "v2_full_5fold",
+                    f"mg_mmkt_v2_fold{f}",
+                    f"test_preds{pipeline.split_tag}.npy",
+                )
+                ckpt_file = os.path.join(
+                    "outputs/checkpoints/mg_mmkt_v2",
+                    pipeline.dataset_key,
+                    "v2_full_5fold",
+                    f"mg_mmkt_v2_fold{f}",
+                    "best_model.pt",
+                )
             if b_params == 0 and os.path.exists(ckpt_file):
                 b_params = count_checkpoint_params(ckpt_file)
             if os.path.exists(p_file):

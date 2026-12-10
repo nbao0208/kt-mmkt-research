@@ -18,7 +18,7 @@ Usage:
     conda run -n kt-research-env python scripts/run_5fold_acd_mmkt.py --dual-gpu --num-epochs 30
 
     # Evaluate existing checkpoints
-    conda run -n kt-research-env python scripts/run_5fold_acd_mmkt.py --eval-only --checkpoint-dir outputs/checkpoints
+    conda run -n kt-research-env python scripts/run_5fold_acd_mmkt.py --eval-only --checkpoint-dir outputs/checkpoints/acd_mmkt/xes3g5m
 """
 
 import argparse
@@ -58,8 +58,8 @@ def parse_args():
     parser.add_argument("--lr", type=float, default=None, help="Learning rate")
     parser.add_argument("--device", type=str, default="auto", help="Compute device ('cuda', 'mps', 'cpu', or 'auto')")
     parser.add_argument("--dual-gpu", action="store_true", help="Enable Asynchronous Dual-GPU scheduling (cuda:0 folds 0,1,2 + cuda:1 folds 3,4)")
-    parser.add_argument("--checkpoint-dir", type=str, default="outputs/checkpoints", help="Base directory for fold checkpoints")
-    parser.add_argument("--output-report-dir", type=str, default="outputs/reports", help="Directory for summary reports")
+    parser.add_argument("--checkpoint-dir", type=str, default="outputs/checkpoints/acd_mmkt/xes3g5m", help="Base directory for fold checkpoints")
+    parser.add_argument("--output-report-dir", type=str, default="outputs/reports/acd_mmkt/xes3g5m", help="Directory for summary reports")
     parser.add_argument("--eval-only", action="store_true", help="Only evaluate existing fold checkpoints without retraining")
     parser.add_argument("--skip-stage1", action="store_true", help="Skip Stage 1 pre-training")
 

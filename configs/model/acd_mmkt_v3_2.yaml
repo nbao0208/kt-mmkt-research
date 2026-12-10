@@ -1,0 +1,23 @@
+# Model Architecture Hyperparameters for ACD-MMKTv3.2
+# Asymmetric Causal-Disentangled Multimodal Knowledge Tracing v3.2
+model_name: "acd_mmkt_v3_2"
+num_questions: 7652
+num_kcs: 1175
+d_raw_txt: 768
+d_raw_img: 768
+d_model: 128
+num_heads: 4
+max_seq_len: 200
+dropout: 0.15
+gamma_vis: 1.5
+delta_a: 0.1
+p_visual_drop: 0.15
+
+# ACD-MMKTv3.2 Architectural Switches
+concept_mode: "pairwise_gcn"         # "pairwise_gcn" (1-layer co-occurrence GCN default) or "zero_layer_semantic"
+gcn_layers: 1                        # Number of GCN layers when concept_mode == "pairwise_gcn"
+use_exercise_attn: true              # True (standard Stream 1 Causal Self-Attn) or False (lite -66k params)
+use_lltm_r_residual: true            # LLTM-R item residual epsilon_q (locked 0 in Stage 1, active for Q_train in Stage 2)
+use_solution: true                   # Algorithmic solution stream enabled
+use_visual: true                     # Stem visual stream enabled
+post_diag_mode: "none"               # "none" on both XES3G5M and Eedi (fair baseline protocol)

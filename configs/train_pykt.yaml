@@ -8,7 +8,9 @@ weight_decay: 0.0
 patience: 10
 seed: 42
 device: "auto"
-save_dir: "outputs/checkpoints"
-log_dir: "outputs/logs"
-report_dir: "outputs/reports"
+save_dir: "outputs/checkpoints/pykt_baselines/xes3g5m"
+checkpoint_dir: "outputs/checkpoints/pykt_baselines/xes3g5m"
+log_dir: "outputs/logs/pykt_baselines/xes3g5m"
+report_dir: "outputs/reports/pykt_baselines/xes3g5m"
+output_report_dir: "outputs/reports/pykt_baselines/xes3g5m"
 

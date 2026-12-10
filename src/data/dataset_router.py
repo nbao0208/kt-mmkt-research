@@ -53,10 +53,11 @@ def resolve_dataset_paths(
     checkpoint_dir: Optional[str] = None,
     output_report_dir: Optional[str] = None,
     log_dir: Optional[str] = None,
+    model_family: str = "acd_mmkt_v3",
 ) -> Dict[str, str]:
     """
-    Resolve dataset-isolated data, checkpoint, report, and log directories.
-    Preserves exact legacy XES3G5M paths while isolating Eedi outputs under */eedi/.
+    Resolve model- and dataset-isolated data, checkpoint, report, and log directories.
+    Organizes outputs under outputs/{checkpoints,reports,logs}/<model_family>/<dataset_key>/.
     """
     is_eedi = dataset_key == "eedi"
     default_data_dir = "data/processed/Eedi" if is_eedi else "data/processed/XES3G5M"
@@ -66,22 +67,22 @@ def resolve_dataset_paths(
         or default_data_dir
     )
 
-    # Isolate Eedi checkpoints/reports/logs unless explicitly overridden by caller
-    default_ckpt = "outputs/checkpoints/eedi" if is_eedi else "outputs/checkpoints"
-    default_rep = "outputs/reports/eedi" if is_eedi else "outputs/reports"
-    default_log = "outputs/logs/eedi" if is_eedi else "outputs/logs"
+    # Isolate checkpoints/reports/logs by model family and dataset unless explicitly overridden
+    default_ckpt = f"outputs/checkpoints/{model_family}/{dataset_key}"
+    default_rep = f"outputs/reports/{model_family}/{dataset_key}"
+    default_log = f"outputs/logs/{model_family}/{dataset_key}"
 
-    if checkpoint_dir is not None and (not is_eedi or checkpoint_dir != "outputs/checkpoints"):
+    if checkpoint_dir is not None and checkpoint_dir not in ("outputs/checkpoints", "outputs/checkpoints/"):
         resolved_ckpt = checkpoint_dir
     else:
         resolved_ckpt = (train_cfg or {}).get("checkpoint_dir") or default_ckpt
 
-    if output_report_dir is not None and (not is_eedi or output_report_dir != "outputs/reports"):
+    if output_report_dir is not None and output_report_dir not in ("outputs/reports", "outputs/reports/"):
         resolved_rep = output_report_dir
     else:
         resolved_rep = (train_cfg or {}).get("output_report_dir") or default_rep
 
-    if log_dir is not None and (not is_eedi or log_dir != "outputs/logs"):
+    if log_dir is not None and log_dir not in ("outputs/logs", "outputs/logs/"):
         resolved_log = log_dir
     else:
         resolved_log = (train_cfg or {}).get("log_dir") or default_log

@@ -54,9 +54,9 @@ def test_dataset_router_isolation():
 
     xes_paths = resolve_dataset_paths("xes3g5m", dataset_cfg=xes_cfg)
     assert xes_paths["data_dir"] == "data/processed/XES3G5M"
-    assert xes_paths["checkpoint_dir"] == "outputs/checkpoints"
-    assert xes_paths["output_report_dir"] == "outputs/reports"
-    assert xes_paths["log_dir"] == "outputs/logs"
+    assert xes_paths["checkpoint_dir"] == "outputs/checkpoints/acd_mmkt_v3/xes3g5m"
+    assert xes_paths["output_report_dir"] == "outputs/reports/acd_mmkt_v3/xes3g5m"
+    assert xes_paths["log_dir"] == "outputs/logs/acd_mmkt_v3/xes3g5m"
 
     eedi_paths = resolve_dataset_paths(
         "eedi",
@@ -66,9 +66,9 @@ def test_dataset_router_isolation():
         output_report_dir="outputs/reports",
     )
     assert eedi_paths["data_dir"] == "data/processed/Eedi"
-    assert eedi_paths["checkpoint_dir"] == "outputs/checkpoints/eedi"
-    assert eedi_paths["output_report_dir"] == "outputs/reports/eedi"
-    assert eedi_paths["log_dir"] == "outputs/logs/eedi"
+    assert eedi_paths["checkpoint_dir"] == "outputs/checkpoints/acd_mmkt_v3/eedi"
+    assert eedi_paths["output_report_dir"] == "outputs/reports/acd_mmkt_v3/eedi"
+    assert eedi_paths["log_dir"] == "outputs/logs/acd_mmkt_v3/eedi"
 
     assert resolve_split_tag("xes3g5m", "unified") == ""
     assert resolve_split_tag("xes3g5m", "public") == ""
@@ -380,9 +380,9 @@ def test_xes3g5m_defaults_preserved(tmp_path: Path):
         output_report_dir="outputs/reports",
     )
     assert xes_paths["data_dir"] == "data/processed/XES3G5M"
-    assert xes_paths["checkpoint_dir"] == "outputs/checkpoints"
-    assert xes_paths["output_report_dir"] == "outputs/reports"
-    assert xes_paths["log_dir"] == "outputs/logs"
+    assert xes_paths["checkpoint_dir"] == "outputs/checkpoints/acd_mmkt_v3/xes3g5m"
+    assert xes_paths["output_report_dir"] == "outputs/reports/acd_mmkt_v3/xes3g5m"
+    assert xes_paths["log_dir"] == "outputs/logs/acd_mmkt_v3/xes3g5m"
     assert resolve_split_tag("xes3g5m", "unified") == ""
 
     if Path("data/processed/XES3G5M/acd_v3_aux_metadata.pt").exists() and Path("data/processed/XES3G5M/test_context_cache.pt").exists():

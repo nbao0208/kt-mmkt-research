@@ -16,22 +16,22 @@ echo "==========================================================================
 echo ">>> BẮT ĐẦU CHUỖI HUẤN LUYỆN QUA ĐÊM: $START_TIME"
 echo "=========================================================================="
 
-mkdir -p outputs/reports/full_model
-mkdir -p outputs/reports/ablation2
-mkdir -p outputs/reports/ablation3
-mkdir -p outputs/reports/ablation4
+mkdir -p outputs/reports/mg_mmkt/xes3g5m/full_model
+mkdir -p outputs/reports/mg_mmkt/xes3g5m/mg_mmkt_ablation2
+mkdir -p outputs/reports/mg_mmkt/xes3g5m/mg_mmkt_ablation3
+mkdir -p outputs/reports/mg_mmkt/xes3g5m/mg_mmkt_ablation4
 
 # ------------------------------------------------------------------------------
 # BƯỚC 1: Huấn luyện nốt Fold 2, 3, 4 cho Full MG-MMKT
-# (Giữ nguyên cấu hình trong configs/train.yaml, checkpoints lưu outputs/checkpoints/)
+# (Giữ nguyên cấu hình trong configs/train.yaml, checkpoints lưu outputs/checkpoints/mg_mmkt/xes3g5m/)
 # ------------------------------------------------------------------------------
 echo ""
 echo ">>> [1/5] Huấn luyện Full MG-MMKT trên các Fold còn lại: 2, 3, 4..."
 python scripts/run_5fold_mg_mmkt.py \
     --folds 2 3 4 \
     --device mps \
-    --save-base-dir outputs/checkpoints \
-    --output-report-dir outputs/reports/full_model
+    --save-base-dir outputs/checkpoints/mg_mmkt/xes3g5m \
+    --output-report-dir outputs/reports/mg_mmkt/xes3g5m/full_model
 
 # ------------------------------------------------------------------------------
 # BƯỚC 2: Tổng hợp báo cáo Test 5-Fold toàn diện (Folds 0..4) cho Full MG-MMKT
@@ -42,8 +42,8 @@ python scripts/run_5fold_mg_mmkt.py \
     --eval-only \
     --folds 0 1 2 3 4 \
     --device mps \
-    --save-base-dir outputs/checkpoints \
-    --output-report-dir outputs/reports/full_model
+    --save-base-dir outputs/checkpoints/mg_mmkt/xes3g5m \
+    --output-report-dir outputs/reports/mg_mmkt/xes3g5m/full_model
 
 # ------------------------------------------------------------------------------
 # BƯỚC 3: Nghiên cứu Loại suy 2 (Ablation 2: w/o Solution) trên toàn bộ 5 Folds
@@ -54,8 +54,8 @@ python scripts/run_5fold_mg_mmkt.py \
     --ablation 2 \
     --folds 0 1 2 3 4 \
     --device mps \
-    --save-base-dir outputs/checkpoints/ablation2_wo_solution \
-    --output-report-dir outputs/reports/ablation2
+    --save-base-dir outputs/checkpoints/mg_mmkt/xes3g5m/mg_mmkt_ablation2 \
+    --output-report-dir outputs/reports/mg_mmkt/xes3g5m/mg_mmkt_ablation2
 
 # ------------------------------------------------------------------------------
 # BƯỚC 4: Nghiên cứu Loại suy 3 (Ablation 3: w/o Visual) trên toàn bộ 5 Folds
@@ -66,8 +66,8 @@ python scripts/run_5fold_mg_mmkt.py \
     --ablation 3 \
     --folds 0 1 2 3 4 \
     --device mps \
-    --save-base-dir outputs/checkpoints/ablation3_wo_visual \
-    --output-report-dir outputs/reports/ablation3
+    --save-base-dir outputs/checkpoints/mg_mmkt/xes3g5m/mg_mmkt_ablation3 \
+    --output-report-dir outputs/reports/mg_mmkt/xes3g5m/mg_mmkt_ablation3
 
 # ------------------------------------------------------------------------------
 # BƯỚC 5: Nghiên cứu Loại suy 4 (Ablation 4: Naive Concat) trên toàn bộ 5 Folds
@@ -78,12 +78,12 @@ python scripts/run_5fold_mg_mmkt.py \
     --ablation 4 \
     --folds 0 1 2 3 4 \
     --device mps \
-    --save-base-dir outputs/checkpoints/ablation4_naive_concat \
-    --output-report-dir outputs/reports/ablation4
+    --save-base-dir outputs/checkpoints/mg_mmkt/xes3g5m/mg_mmkt_ablation4 \
+    --output-report-dir outputs/reports/mg_mmkt/xes3g5m/mg_mmkt_ablation4
 
 END_TIME=$(date "+%Y-%m-%d %H:%M:%S")
 echo ""
 echo "=========================================================================="
 echo ">>> TOÀN BỘ TIẾN TRÌNH ĐÃ HOÀN THÀNH XUẤT SẮC: $END_TIME"
-echo ">>> Kiểm tra các báo cáo tổng hợp tại: outputs/reports/"
+echo ">>> Kiểm tra các báo cáo tổng hợp tại: outputs/reports/mg_mmkt/xes3g5m/"
 echo "=========================================================================="

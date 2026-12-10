@@ -73,7 +73,7 @@ def main():
     batch_size = args.batch_size if args.batch_size is not None else train_cfg.get("batch_size", 64)
     lr = args.lr if args.lr is not None else float(train_cfg.get("lr", 1e-3))
     seed = args.seed if args.seed is not None else train_cfg.get("seed", 42)
-    save_dir = args.save_dir if args.save_dir is not None else train_cfg.get("save_dir", f"outputs/checkpoints/mg_mmkt_fold{val_fold}")
+    save_dir = args.save_dir if args.save_dir is not None else train_cfg.get("save_dir", f"outputs/checkpoints/mg_mmkt/xes3g5m/mg_mmkt_fold{val_fold}")
     num_workers = args.num_workers if args.num_workers is not None else train_cfg.get("num_workers", 0)
     warmup_epochs = args.warmup_epochs if args.warmup_epochs is not None else train_cfg.get("warmup_epochs", 2)
     eta_min = args.eta_min if args.eta_min is not None else float(train_cfg.get("eta_min", 1e-5))
@@ -110,7 +110,7 @@ def main():
     set_seed(seed)
 
     # 3. Setup Logger
-    log_dir = train_cfg.get("log_dir", "outputs/logs")
+    log_dir = train_cfg.get("log_dir", "outputs/logs/mg_mmkt/xes3g5m")
     os.makedirs(log_dir, exist_ok=True)
     log_file = os.path.join(log_dir, f"train_fold{val_fold}.log")
     logger = get_logger("train_mg_mmkt", log_file=log_file)
