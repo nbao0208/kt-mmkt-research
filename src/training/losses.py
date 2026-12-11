@@ -953,6 +953,7 @@ class ACDMMKTv3_2Loss(nn.Module):
         lambda_sparse: float = 0.005,
         lambda_epsilon: float = 0.05,
         kappa: float = 10.0,
+        single_stage_joint: bool = False,
     ):
         """
         Initialize ACDMMKTv3_2Loss.
@@ -962,12 +963,15 @@ class ACDMMKTv3_2Loss(nn.Module):
             lambda_sparse: Stage-1 weight for L2 shrinkage on Delta_mu_stem and Delta_mu_sol (default: 0.005).
             lambda_epsilon: Stage-2 weight for L2 shrinkage on LLTM-R residuals epsilon_q over Q_train (default: 0.05).
             kappa: Kelley confidence smoothing constant (default: 10.0).
+            single_stage_joint: When True, activates CTT difficulty, content sparsity, and epsilon_q shrinkage
+                simultaneously in a single training stage for Suite-2 ablation (default: False).
         """
         super().__init__()
         self.beta_d_stage1 = float(beta_d_stage1)
         self.lambda_sparse = float(lambda_sparse)
         self.lambda_epsilon = float(lambda_epsilon)
         self.kappa = float(kappa)
+        self.single_stage_joint = bool(single_stage_joint)
         self.bce_loss_fn = MaskedBCELoss()
 
     def forward(
@@ -1006,7 +1010,7 @@ class ACDMMKTv3_2Loss(nn.Module):
 
         # 2. Stage-1 Interaction-Weighted CTT Difficulty Supervision L_D^(CTT-IW)
         l_diff = torch.tensor(0.0, device=device)
-        beta_d_eff = self.beta_d_stage1 if cur_stage == 1 else 0.0
+        beta_d_eff = self.beta_d_stage1 if (cur_stage == 1 or self.single_stage_joint) else 0.0
         if beta_d_eff > 0.0:
             if d_q_all is None:
                 raise ValueError("ACDMMKTv3_2Loss requires d_q_all when stage == 1 and beta_d_stage1 > 0.0.")
@@ -1035,11 +1039,11 @@ class ACDMMKTv3_2Loss(nn.Module):
             if len(sparse_terms) > 0:
                 l_sparse = sum(sparse_terms).mean()
 
-        lambda_sparse_eff = self.lambda_sparse if (cur_stage == 1 and l_sparse.requires_grad) else 0.0
+        lambda_sparse_eff = self.lambda_sparse if ((cur_stage == 1 or self.single_stage_joint) and l_sparse.requires_grad) else 0.0
 
         # 4. Stage-2 Full-Q_train Residual Shrinkage L_eps = (1/|Q_train|) sum_{q in Q_train} eps_q^2
         l_eps = torch.tensor(0.0, device=device)
-        lambda_eps_eff = self.lambda_epsilon if cur_stage == 2 else 0.0
+        lambda_eps_eff = self.lambda_epsilon if (cur_stage == 2 or self.single_stage_joint) else 0.0
         if lambda_eps_eff > 0.0:
             all_seen_eps = model_outputs.get("all_seen_epsilon_q")
             if all_seen_eps is not None and all_seen_eps.numel() > 0:

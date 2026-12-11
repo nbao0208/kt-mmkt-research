@@ -423,15 +423,24 @@ def fit_offline_2pl_irt_fold_train(
     device: torch.device,
     val_fold: int = 0,
     max_iters: int = 250,
+    exclude_q_mask: Optional[np.ndarray] = None,
 ) -> Dict[str, Any]:
     """
     Fit an independent 2PL-IRT model (theta_u, b_q, a_q > 0) strictly on Training
     interactions (all folds except val_fold) via MAP estimation with alternating theta standardization.
-    Zero validation or test leakage.
+    Optionally excludes held-out cold-start questions via `exclude_q_mask` to prevent any target leakage.
     """
+    expected_excl = int(np.sum(exclude_q_mask)) if exclude_q_mask is not None else 0
     if os.path.exists(out_path):
         saved = torch.load(out_path, map_location="cpu", weights_only=False)
-        if saved.get("num_questions") == num_questions:
+        if (
+            saved.get("num_questions") == num_questions
+            and saved.get("num_excluded_questions", 0) == expected_excl
+            and (
+                exclude_q_mask is None
+                or int(saved["n_q_train_irt"][torch.as_tensor(exclude_q_mask, dtype=torch.bool)].sum().item()) == 0
+            )
+        ):
             return saved
 
     train_folds = [f for f in range(5) if f != int(val_fold)]
@@ -458,6 +467,13 @@ def fit_offline_2pl_irt_fold_train(
     u_raw = torch.cat(u_list, dim=0)
     q_all = torch.cat(q_list, dim=0)
     r_all = torch.cat(r_list, dim=0)
+
+    if exclude_q_mask is not None:
+        excl_t = torch.as_tensor(exclude_q_mask, dtype=torch.bool)
+        keep_mask = ~excl_t[q_all]
+        u_raw = u_raw[keep_mask]
+        q_all = q_all[keep_mask]
+        r_all = r_all[keep_mask]
 
     _, u_idx = torch.unique(u_raw, return_inverse=True)
     num_users = int(u_idx.max().item()) + 1
@@ -509,12 +525,17 @@ def fit_offline_2pl_irt_fold_train(
         theta_final = ((theta - m_th) / s_th).cpu()
         b_final = ((b_q - m_th) / s_th).cpu()
         a_final = (torch.exp(torch.clamp(log_a_q, -2.3, 1.6)) * s_th).cpu()
+        if exclude_q_mask is not None:
+            excl_cpu = torch.as_tensor(exclude_q_mask, dtype=torch.bool)
+            b_final[excl_cpu] = 0.0
+            a_final[excl_cpu] = 1.0
 
     payload = {
         "dataset": dataset_key,
         "num_questions": num_questions,
         "num_users": num_users,
         "num_train_interactions": int(r_all.numel()),
+        "num_excluded_questions": expected_excl,
         "b_q_irt": b_final,
         "a_q_irt": a_final,
         "n_q_train_irt": torch.tensor(n_q_counts, dtype=torch.int64),

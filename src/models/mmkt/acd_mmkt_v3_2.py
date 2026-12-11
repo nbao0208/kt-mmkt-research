@@ -220,6 +220,7 @@ class ACDMMKTv3_2(nn.Module):
         )
 
         self.cached_item_properties: Optional[Dict[str, torch.Tensor]] = None
+        self.detach_content_in_stage2: bool = True
         # Initialize cleanly in Stage 1 (epsilon_q frozen at 0)
         self.set_training_stage(1, freeze_sub1=False, reset_residual=True)
 
@@ -272,6 +273,22 @@ class ACDMMKTv3_2(nn.Module):
 
         self.clear_item_bank_cache()
 
+    def enable_single_stage_joint_ablation(self) -> None:
+        """
+        Configure single-stage joint ablation mode (used exclusively for Suite-2 ablation):
+        unlocks item_diff_residual epsilon_q alongside trainable Subsystem 1 and all 6
+        content difficulty heads without Stage-2 input detachment.
+        """
+        self.training_stage_buf.fill_(2)
+        self.detach_content_in_stage2 = False
+        for p in self.sub1.parameters():
+            p.requires_grad = True
+        for p in self.sub2.concept_encoder.parameters():
+            p.requires_grad = True
+        self.sub2.set_content_difficulty_trainable(True)
+        self.sub2.set_residual_trainable(True, reset_zero=True)
+        self.clear_item_bank_cache()
+
     def set_seen_item_mask(self, n_q: torch.Tensor) -> None:
         """
         Update the seen-item mask from fold-specific training attempt counts N_q^(f).
@@ -279,6 +296,22 @@ class ACDMMKTv3_2(nn.Module):
         """
         mask = (n_q.to(self.seen_item_mask.device) > 0).bool()
         self.seen_item_mask.copy_(mask)
+        self.clear_item_bank_cache()
+
+    def enable_single_stage_joint_ablation(self) -> None:
+        """
+        Configure single-stage joint ablation mode (used exclusively for Suite-2 ablation):
+        unlocks item_diff_residual epsilon_q alongside trainable Subsystem 1 and all 6
+        content difficulty heads without Stage-2 input detachment.
+        """
+        self.training_stage_buf.fill_(2)
+        self.detach_content_in_stage2 = False
+        for p in self.sub1.parameters():
+            p.requires_grad = True
+        for p in self.sub2.concept_encoder.parameters():
+            p.requires_grad = True
+        self.sub2.set_content_difficulty_trainable(True)
+        self.sub2.set_residual_trainable(True, reset_zero=True)
         self.clear_item_bank_cache()
 
     def compute_all_kc_embeddings(self) -> torch.Tensor:
@@ -348,7 +381,7 @@ class ACDMMKTv3_2(nn.Module):
             q_ids=q_ids,
             seen_item_mask=self.seen_item_mask,
             enable_residual=is_stage2,
-            detach_content_diff_inputs=is_stage2,
+            detach_content_diff_inputs=(is_stage2 and self.detach_content_in_stage2),
         )
 
         # 4. Subsystem 4 Content Discrimination a_q
