@@ -39,6 +39,8 @@ class PairwiseMonotonicRetriever(nn.Module):
         dropout: float = 0.15,
         d_post_diag: int = 0,
         use_exercise_attn: bool = True,
+        kc_aware_decay: bool = False,
+        split_batch_signal: bool = False,
     ):
         """
         Initialize PairwiseMonotonicRetriever.
@@ -50,12 +52,16 @@ class PairwiseMonotonicRetriever(nn.Module):
             dropout: Dropout probability (0.15).
             d_post_diag: Dimensionality of causal post-response diagnostic vector v_post^diag (0 or 8).
             use_exercise_attn: Whether to apply Causal Self-Attention on Stream 1 (True=standard, False=lite).
+            kc_aware_decay: Whether to split step distance |t-tau| into same-KC vs other-KC intervening counts.
+            split_batch_signal: Whether to split batch_flag into is_zero_dt and same_quiz_pair(t, tau).
         """
         super().__init__()
         self.d_model = int(d_model)
         self.num_heads = int(num_heads)
         self.max_seq_len = int(max_seq_len)
         self.use_exercise_attn = bool(use_exercise_attn)
+        self.kc_aware_decay = bool(kc_aware_decay)
+        self.split_batch_signal = bool(split_batch_signal)
         self.head_dim = self.d_model // self.num_heads
 
         # 3.1 Stream 1: Optional Causal Self-Attention over exercise representations
@@ -96,12 +102,28 @@ class PairwiseMonotonicRetriever(nn.Module):
         self.W_V_ret = nn.Linear(self.d_model, self.d_model, bias=False)
         self.out_proj = nn.Linear(self.d_model, self.d_model, bias=False)
 
-        # Clean per-head Ebbinghaus decay rates & binary temporal flag modulations (no legacy scalars)
-        self.omega_step = nn.Parameter(torch.full((self.num_heads,), -2.25))
+        # Clean per-head Ebbinghaus decay rates & binary temporal flag modulations
+        if self.kc_aware_decay:
+            self.omega_step = None
+            self.omega_same = nn.Parameter(torch.full((self.num_heads,), -2.25))
+            self.omega_other = nn.Parameter(torch.full((self.num_heads,), -2.25))
+        else:
+            self.omega_step = nn.Parameter(torch.full((self.num_heads,), -2.25))
+            self.omega_same = None
+            self.omega_other = None
+
         self.omega_time = nn.Parameter(torch.zeros(self.num_heads))
         self.omega_kc = nn.Parameter(torch.zeros(self.num_heads))
         self.eta_first = nn.Parameter(torch.zeros(self.num_heads))
-        self.eta_batch = nn.Parameter(torch.zeros(self.num_heads))
+
+        if self.split_batch_signal:
+            self.eta_batch = None
+            self.eta_zero_dt = nn.Parameter(torch.zeros(self.num_heads))
+            self.eta_same_quiz = nn.Parameter(torch.zeros(self.num_heads))
+        else:
+            self.eta_batch = nn.Parameter(torch.zeros(self.num_heads))
+            self.eta_zero_dt = None
+            self.eta_same_quiz = None
 
         self.h_init = nn.Parameter(torch.randn(self.d_model))
         nn.init.normal_(self.h_init, std=0.02)
@@ -143,6 +165,36 @@ class PairwiseMonotonicRetriever(nn.Module):
             y_atomic = y_atomic + self.W_post(v_post_diag.float())
         return self.norm_y(y_atomic)
 
+    @staticmethod
+    def compute_kc_intervening_counts(
+        leaf_kcs: torch.Tensor,
+        leaf_kc_mask: torch.Tensor,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """
+        Compute strictly causal intervening step counts between target t and past step tau < t:
+            n_same_kc(t, tau) = sum_{k=tau+1}^{t-1} I(C_k intersect C_t != empty)
+            n_other_kc(t, tau) = max(0, t - tau - 1) - n_same_kc(t, tau)
+        Guarantees n_same_kc(t, tau) + n_other_kc(t, tau) == t - tau - 1 for all tau < t,
+        without inspecting any future step k >= t.
+        """
+        B, L, _ = leaf_kcs.shape
+        device = leaf_kcs.device
+        eq = leaf_kcs.unsqueeze(2).unsqueeze(4) == leaf_kcs.unsqueeze(1).unsqueeze(3)
+        valid = leaf_kc_mask.bool().unsqueeze(2).unsqueeze(4) & leaf_kc_mask.bool().unsqueeze(1).unsqueeze(3)
+        overlap = (eq & valid).any(dim=(-1, -2)).float()  # [B, L, L]
+
+        cs = overlap.cumsum(dim=-1)  # [B, L, L]
+        t_idx = torch.arange(L, device=device)
+        prev_idx = torch.clamp(t_idx - 1, min=0)
+        cs_before_t = cs[:, t_idx, prev_idx].unsqueeze(-1)  # [B, L, 1]
+        cs_before_t = torch.cat([torch.zeros((B, 1, 1), device=device, dtype=cs.dtype), cs_before_t[:, 1:, :]], dim=1)
+
+        strict_lower = torch.tril(torch.ones(L, L, device=device, dtype=torch.bool), diagonal=-1).unsqueeze(0)
+        n_same_kc = torch.where(strict_lower, torch.clamp(cs_before_t - cs, min=0.0), torch.zeros_like(cs))
+        intervening_total = torch.clamp((t_idx.unsqueeze(1) - t_idx.unsqueeze(0) - 1).float(), min=0.0).unsqueeze(0)
+        n_other_kc = torch.where(strict_lower, torch.clamp(intervening_total - n_same_kc, min=0.0), torch.zeros_like(cs))
+        return n_same_kc, n_other_kc
+
     def forward(
         self,
         x_seq: torch.Tensor,
@@ -156,6 +208,9 @@ class PairwiseMonotonicRetriever(nn.Module):
         x_query_seq: Optional[torch.Tensor] = None,
         kc_first_flag: Optional[torch.Tensor] = None,
         batch_flag: Optional[torch.Tensor] = None,
+        leaf_kcs: Optional[torch.Tensor] = None,
+        leaf_kc_mask: Optional[torch.Tensor] = None,
+        quiz_id_seq: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """
         Forward pass for Subsystem 3 of ACD-MMKTv3.1.
@@ -218,13 +273,20 @@ class PairwiseMonotonicRetriever(nn.Module):
         scores_content = torch.matmul(Q, K.transpose(-2, -1)) * scale_ret  # [B, M, L, L]
 
         step_indices = torch.arange(L, device=device)
-        pos_dist = torch.clamp(step_indices.unsqueeze(1) - step_indices.unsqueeze(0), min=0).float()
-
-        theta_step = F.softplus(self.omega_step).view(1, self.num_heads, 1, 1)
         theta_time = F.softplus(self.omega_time).view(1, self.num_heads, 1, 1)
         theta_kc = F.softplus(self.omega_kc).view(1, self.num_heads, 1, 1)
 
-        penalty = theta_step * pos_dist.unsqueeze(0).unsqueeze(0)
+        if self.kc_aware_decay and self.omega_same is not None and self.omega_other is not None:
+            if leaf_kcs is None or leaf_kc_mask is None:
+                raise ValueError("leaf_kcs and leaf_kc_mask must be provided when kc_aware_decay=True.")
+            n_same_kc, n_other_kc = self.compute_kc_intervening_counts(leaf_kcs, leaf_kc_mask)
+            theta_same = F.softplus(self.omega_same).view(1, self.num_heads, 1, 1)
+            theta_other = F.softplus(self.omega_other).view(1, self.num_heads, 1, 1)
+            penalty = theta_same * n_same_kc.unsqueeze(1) + theta_other * n_other_kc.unsqueeze(1)
+        else:
+            pos_dist = torch.clamp(step_indices.unsqueeze(1) - step_indices.unsqueeze(0), min=0).float()
+            theta_step = F.softplus(self.omega_step).view(1, self.num_heads, 1, 1)
+            penalty = theta_step * pos_dist.unsqueeze(0).unsqueeze(0)
 
         if delta_t_lag is not None:
             # Reconstruct pairwise elapsed real time tilde_Delta_t_pair(t, tau) in [0, 1]
@@ -240,7 +302,20 @@ class PairwiseMonotonicRetriever(nn.Module):
         extra_bias = 0.0
         if kc_first_flag is not None:
             extra_bias = extra_bias + self.eta_first.view(1, self.num_heads, 1, 1) * kc_first_flag.float().unsqueeze(1).unsqueeze(2)
-        if batch_flag is not None:
+        if self.split_batch_signal and self.eta_zero_dt is not None and self.eta_same_quiz is not None:
+            if delta_t_lag is not None:
+                is_zero_dt = (delta_t_lag.float() <= 1e-8).float()
+                is_zero_dt[:, 0] = 0.0
+                extra_bias = extra_bias + self.eta_zero_dt.view(1, self.num_heads, 1, 1) * is_zero_dt.unsqueeze(1).unsqueeze(2)
+            if quiz_id_seq is not None:
+                valid_q = quiz_id_seq >= 0
+                same_quiz_pair = (
+                    (quiz_id_seq.unsqueeze(2) == quiz_id_seq.unsqueeze(1))
+                    & valid_q.unsqueeze(2)
+                    & valid_q.unsqueeze(1)
+                ).float()  # [B, L, L]
+                extra_bias = extra_bias + self.eta_same_quiz.view(1, self.num_heads, 1, 1) * same_quiz_pair.unsqueeze(1)
+        elif batch_flag is not None and self.eta_batch is not None:
             extra_bias = extra_bias + self.eta_batch.view(1, self.num_heads, 1, 1) * batch_flag.float().unsqueeze(1).unsqueeze(2)
 
         ret_scores = scores_content - penalty + extra_bias

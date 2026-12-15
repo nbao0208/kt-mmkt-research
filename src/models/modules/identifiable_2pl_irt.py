@@ -29,6 +29,9 @@ class Identifiable2PLIRT(nn.Module):
         ability_interaction_mode: str = "hadamard",
         discrimination_mode: str = "content_2pl",
         num_questions: int = 0,
+        use_3pl_guessing: bool = False,
+        max_guess: float = 0.25,
+        initial_bias_c: float = -1.5,
     ):
         super().__init__()
         self.d_model = d_model
@@ -38,6 +41,9 @@ class Identifiable2PLIRT(nn.Module):
         self.use_multimodal = use_multimodal
         self.ability_interaction_mode = str(ability_interaction_mode).lower()
         self.discrimination_mode = str(discrimination_mode).lower()
+        self.use_3pl_guessing = bool(use_3pl_guessing)
+        self.max_guess = float(max_guess)
+        self.last_c_guess: Optional[torch.Tensor] = None
 
         if self.use_deep_irt:
             k_in_dim = d_model if not self.use_multimodal else (2 * d_model)
@@ -91,12 +97,48 @@ class Identifiable2PLIRT(nn.Module):
                 self.fc_a = None
                 self.a_scalar = None
                 self.a_id_emb = None
+
+            # 3. Optional Format-Conditioned Bounded 3PL Guessing Branch (strictly independent of tilde_mu & h_t)
+            if self.use_3pl_guessing:
+                self.fc_c = nn.Linear(disc_in_dim, 1, bias=True)
+                nn.init.normal_(self.fc_c.weight, std=0.02)
+                nn.init.constant_(self.fc_c.bias, initial_bias_c)
+            else:
+                self.fc_c = None
         else:
             self.mlp_blackbox = nn.Sequential(
                 nn.Linear(2 * d_model, d_model),
                 nn.GELU(),
                 nn.Linear(d_model, 1),
             )
+            self.fc_c = None
+
+    def compute_guessing(
+        self,
+        c_C_t: torch.Tensor,
+        v_stem_t: torch.Tensor,
+        v_sol_t: torch.Tensor,
+        is_mcq: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        """
+        Compute bounded format-conditioned 3PL guessing parameter c_{q_t} in [0, max_guess].
+        Strictly independent of student state h_t and item difficulty tilde_mu_{q,t}.
+        """
+        if not (self.use_deep_irt and self.use_3pl_guessing and self.fc_c is not None):
+            return torch.zeros(c_C_t.shape[:-1], device=c_C_t.device, dtype=torch.float32)
+
+        if not self.use_multimodal:
+            disc_in = c_C_t
+        elif self.use_solution:
+            disc_in = torch.cat([c_C_t, v_stem_t, v_sol_t], dim=-1)
+        else:
+            disc_in = torch.cat([c_C_t, v_stem_t], dim=-1)
+
+        raw_c = self.fc_c(disc_in).squeeze(-1).float()
+        c_q = self.max_guess * torch.sigmoid(raw_c)
+        if is_mcq is not None:
+            c_q = c_q * is_mcq.to(device=c_q.device, dtype=torch.float32).view_as(c_q)
+        return c_q
 
     def forward(
         self,
@@ -108,8 +150,9 @@ class Identifiable2PLIRT(nn.Module):
         tilde_mu_t: torch.Tensor,
         tilde_x_t: Optional[torch.Tensor] = None,
         q_ids_seq: Optional[torch.Tensor] = None,
+        is_mcq: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Forward pass for 2PL-IRT prediction."""
+        """Forward pass for 2PL-IRT (or format-conditioned bounded 3PL-IRT) prediction."""
         tilde_mu_flat = tilde_mu_t.squeeze(-1).float()
 
         if self.use_deep_irt:
@@ -147,7 +190,14 @@ class Identifiable2PLIRT(nn.Module):
                 a_disc = F.softplus(raw_a) + floor
 
             logits = a_disc * (theta - tilde_mu_flat)
-            probs = torch.sigmoid(logits)
+            sig = torch.sigmoid(logits)
+            if self.use_3pl_guessing and self.fc_c is not None:
+                c_q = self.compute_guessing(c_C_t, v_stem_t, v_sol_t, is_mcq=is_mcq)
+                probs = c_q + (1.0 - c_q) * sig
+                self.last_c_guess = c_q
+            else:
+                probs = sig
+                self.last_c_guess = None
             return logits, probs, theta, a_disc
         else:
             if tilde_x_t is None:
@@ -155,4 +205,5 @@ class Identifiable2PLIRT(nn.Module):
             bb_in = torch.cat([h_t, tilde_x_t], dim=-1)
             logits = self.mlp_blackbox(bb_in).squeeze(-1).float()
             probs = torch.sigmoid(logits)
+            self.last_c_guess = None
             return logits, probs, logits, torch.ones_like(logits)

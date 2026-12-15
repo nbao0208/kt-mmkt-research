@@ -135,12 +135,14 @@ class AKTBaseline(nn.Module):
         max_seq_len: int = 200,
         static_item_bank: Optional[Dict[str, torch.Tensor]] = None,
         use_early_fusion: bool = False,
+        d_post_diag: int = 0,
     ):
         super().__init__()
         self.num_questions = num_questions
         self.num_kcs = num_kcs
         self.d_model = d_model
         self.use_early_fusion = use_early_fusion
+        self.d_post_diag = int(d_post_diag)
 
         self.kc_emb = nn.Embedding(num_kcs, d_model)
         self.kc_var = nn.Embedding(num_kcs, d_model)
@@ -195,6 +197,11 @@ class AKTBaseline(nn.Module):
         )
         self.h_init = nn.Parameter(torch.zeros(d_model))
         self.dropout = nn.Dropout(dropout)
+        if self.d_post_diag > 0:
+            # Causal post-diagnostic projection added strictly to experience stream y
+            self.W_post = nn.Linear(self.d_post_diag, d_model, bias=False)
+        else:
+            self.W_post = None
 
     def forward(self, batch: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
         q_seq = batch["q_seq"].long()
@@ -212,6 +219,9 @@ class AKTBaseline(nn.Module):
 
         x = c + mu * d
         y = c + self.r_emb(r_seq) + mu * self.f_r_emb(r_seq)
+        if self.W_post is not None and "post_diag_vec" in batch and batch["post_diag_vec"] is not None:
+            # retriever masks tau >= t (include_self=False), so target step t never sees post_diag_vec[:, t]
+            y = y + self.W_post(batch["post_diag_vec"].to(device=q_seq.device, dtype=torch.float32))
 
         tx = self.norm_x1(x + self.dropout(self.enc_x(x, x, x, include_self=True, key_mask=seq_mask)))
         tx = self.norm_x2(tx + self.dropout(self.ffn_x(tx)))
@@ -440,9 +450,11 @@ class QIKTBaseline(nn.Module):
         d_model: int = 128,
         dropout: float = 0.15,
         static_item_bank: Optional[Dict[str, torch.Tensor]] = None,
+        d_post_diag: int = 0,
     ):
         super().__init__()
         self.d_model = d_model
+        self.d_post_diag = int(d_post_diag)
         self.q_emb = nn.Embedding(num_questions, d_model)
         self.kc_emb = nn.Embedding(num_kcs, d_model)
         self.r_emb = nn.Embedding(3, d_model)  # 0, 1, 2=start
@@ -450,6 +462,12 @@ class QIKTBaseline(nn.Module):
         self.kc_bias = nn.Embedding(num_kcs, 1)
         nn.init.zeros_(self.q_bias.weight)
         nn.init.zeros_(self.kc_bias.weight)
+
+        if self.d_post_diag > 0:
+            # Causal post-diagnostic projection shifted right by 1 step before entering LSTMs
+            self.W_post = nn.Linear(self.d_post_diag, d_model, bias=False)
+        else:
+            self.W_post = None
 
         self.lstm_q = nn.LSTM(2 * d_model, d_model, batch_first=True)
         self.lstm_c = nn.LSTM(2 * d_model, d_model, batch_first=True)
@@ -481,6 +499,11 @@ class QIKTBaseline(nn.Module):
         prev_c[:, 1:] = cv[:, :-1]
         prev_r[:, 1:] = r_seq[:, :-1]
         rv = self.r_emb(prev_r)
+        if self.W_post is not None:
+            prev_post = torch.zeros((B, L, self.d_post_diag), dtype=torch.float32, device=device)
+            if "post_diag_vec" in batch and batch["post_diag_vec"] is not None:
+                prev_post[:, 1:, :] = batch["post_diag_vec"][:, :-1, :].to(device=device, dtype=torch.float32)
+            rv = rv + self.W_post(prev_post)
 
         hq, _ = self.lstm_q(torch.cat([prev_q, rv], dim=-1))
         hc, _ = self.lstm_c(torch.cat([prev_c, rv], dim=-1))
@@ -500,13 +523,16 @@ def build_sota_baseline(
     dropout: float = 0.15,
     max_seq_len: int = 200,
     static_item_bank: Optional[Dict[str, torch.Tensor]] = None,
+    d_post_diag: int = 0,
 ) -> nn.Module:
     """Factory function instantiating any competitive SOTA KT baseline."""
     key = model_name.lower().strip()
     if key == "akt_id":
-        return AKTBaseline(num_questions, num_kcs, d_model=d_model, dropout=dropout, max_seq_len=max_seq_len, static_item_bank=static_item_bank, use_early_fusion=False)
+        return AKTBaseline(num_questions, num_kcs, d_model=d_model, dropout=dropout, max_seq_len=max_seq_len, static_item_bank=static_item_bank, use_early_fusion=False, d_post_diag=d_post_diag)
     if key == "akt_early_fusion":
-        return AKTBaseline(num_questions, num_kcs, d_model=d_model, dropout=dropout, max_seq_len=max_seq_len, static_item_bank=static_item_bank, use_early_fusion=True)
+        return AKTBaseline(num_questions, num_kcs, d_model=d_model, dropout=dropout, max_seq_len=max_seq_len, static_item_bank=static_item_bank, use_early_fusion=True, d_post_diag=d_post_diag)
+    if key == "akt_early_fusion_vpost":
+        return AKTBaseline(num_questions, num_kcs, d_model=d_model, dropout=dropout, max_seq_len=max_seq_len, static_item_bank=static_item_bank, use_early_fusion=True, d_post_diag=d_post_diag if d_post_diag > 0 else 8)
     if key == "simplekt":
         return SimpleKTBaseline(num_questions, num_kcs, d_model=d_model, dropout=dropout, max_seq_len=max_seq_len, static_item_bank=static_item_bank)
     if key == "saint_plus":
@@ -514,7 +540,9 @@ def build_sota_baseline(
     if key == "deep_irt":
         return DeepIRTBaseline(num_questions, num_kcs, d_model=d_model, dropout=dropout, static_item_bank=static_item_bank)
     if key == "qikt":
-        return QIKTBaseline(num_questions, num_kcs, d_model=d_model, dropout=dropout, static_item_bank=static_item_bank)
+        return QIKTBaseline(num_questions, num_kcs, d_model=d_model, dropout=dropout, static_item_bank=static_item_bank, d_post_diag=d_post_diag)
+    if key == "qikt_vpost":
+        return QIKTBaseline(num_questions, num_kcs, d_model=d_model, dropout=dropout, static_item_bank=static_item_bank, d_post_diag=d_post_diag if d_post_diag > 0 else 8)
     raise ValueError(f"Unknown SOTA KT baseline: {model_name}")
 
 

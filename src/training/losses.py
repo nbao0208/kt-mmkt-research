@@ -954,6 +954,7 @@ class ACDMMKTv3_2Loss(nn.Module):
         lambda_epsilon: float = 0.05,
         kappa: float = 10.0,
         single_stage_joint: bool = False,
+        lambda_c: float = 0.0,
     ):
         """
         Initialize ACDMMKTv3_2Loss.
@@ -965,6 +966,7 @@ class ACDMMKTv3_2Loss(nn.Module):
             kappa: Kelley confidence smoothing constant (default: 10.0).
             single_stage_joint: When True, activates CTT difficulty, content sparsity, and epsilon_q shrinkage
                 simultaneously in a single training stage for Suite-2 ablation (default: False).
+            lambda_c: Weight for L2 shrinkage on 3PL guessing parameter c_q^2 over active MCQ items (default: 0.0).
         """
         super().__init__()
         self.beta_d_stage1 = float(beta_d_stage1)
@@ -972,6 +974,7 @@ class ACDMMKTv3_2Loss(nn.Module):
         self.lambda_epsilon = float(lambda_epsilon)
         self.kappa = float(kappa)
         self.single_stage_joint = bool(single_stage_joint)
+        self.lambda_c = float(lambda_c)
         self.bce_loss_fn = MaskedBCELoss()
 
     def forward(
@@ -983,6 +986,7 @@ class ACDMMKTv3_2Loss(nn.Module):
         d_q_all: Optional[torch.Tensor],
         q_seq: torch.Tensor,
         stage: Optional[int] = None,
+        beta_d_override: Optional[float] = None,
     ) -> Tuple[torch.Tensor, Dict[str, float]]:
         """
         Compute total ACD-MMKTv3.2 loss and individual loss components.
@@ -995,6 +999,7 @@ class ACDMMKTv3_2Loss(nn.Module):
             d_q_all: Fold-specific empirical Bayes smoothed CTT error rates D_q in (0, 1) [num_questions].
             q_seq: Question ID sequence [B, L].
             stage: Optional stage override (1 or 2). Defaults to model_outputs["training_stage"].
+            beta_d_override: Optional dynamic Stage-1 beta_d schedule value overriding self.beta_d_stage1.
 
         Returns:
             Tuple of (total_loss, metrics_dict).
@@ -1005,12 +1010,34 @@ class ACDMMKTv3_2Loss(nn.Module):
         if cur_stage not in (1, 2):
             raise ValueError(f"Unsupported stage '{cur_stage}' in ACDMMKTv3_2Loss. Expected 1 or 2.")
 
-        # 1. Primary Knowledge Tracing BCE Loss
-        l_bce = self.bce_loss_fn(logits, targets, loss_mask)
+        # 1. Primary Knowledge Tracing BCE Loss (numerically stable log-space exact 3PL when c_guess > 0)
+        c_guess_seq = model_outputs.get("c_guess")
+        has_3pl_guessing = bool((c_guess_seq > 0).any().item()) if c_guess_seq is not None else False
+        if has_3pl_guessing:
+            lm_bce = loss_mask.bool()
+            if lm_bce.any():
+                ell = logits[lm_bce].float()
+                y_act = targets[lm_bce].float()
+                c_act = c_guess_seq[lm_bce].float().clamp(min=0.0, max=0.9999)
+                log_1_minus_c = torch.log1p(-c_act)
+                log_sig = -F.softplus(-ell)
+                log_1_minus_sig = -F.softplus(ell)
+                log_p = torch.where(
+                    c_act > 0.0,
+                    torch.logaddexp(torch.log(c_act.clamp(min=1e-12)), log_1_minus_c + log_sig),
+                    log_sig,
+                )
+                log_1_minus_p = log_1_minus_c + log_1_minus_sig
+                l_bce = -(y_act * log_p + (1.0 - y_act) * log_1_minus_p).mean()
+            else:
+                l_bce = torch.tensor(0.0, device=device, requires_grad=logits.requires_grad)
+        else:
+            l_bce = self.bce_loss_fn(logits, targets, loss_mask)
 
         # 2. Stage-1 Interaction-Weighted CTT Difficulty Supervision L_D^(CTT-IW)
         l_diff = torch.tensor(0.0, device=device)
-        beta_d_eff = self.beta_d_stage1 if (cur_stage == 1 or self.single_stage_joint) else 0.0
+        base_beta_d = self.beta_d_stage1 if beta_d_override is None else float(beta_d_override)
+        beta_d_eff = base_beta_d if (cur_stage == 1 or self.single_stage_joint) else 0.0
         if beta_d_eff > 0.0:
             if d_q_all is None:
                 raise ValueError("ACDMMKTv3_2Loss requires d_q_all when stage == 1 and beta_d_stage1 > 0.0.")
@@ -1055,11 +1082,29 @@ class ACDMMKTv3_2Loss(nn.Module):
                 if seen_u.any() and (not torch.is_grad_enabled() or eps_vals.requires_grad):
                     l_eps = eps_vals[seen_u.to(eps_vals.device)].pow(2).mean()
 
+        # 5. Optional 3PL Guessing Regularization L_guess = lambda_c * mean(c_q^2) on active MCQ items
+        l_guess = torch.tensor(0.0, device=device)
+        if self.lambda_c > 0.0:
+            if clean_props is not None and "c_guess" in clean_props:
+                c_vals = clean_props["c_guess"].float()
+                is_mcq_u = clean_props.get("is_mcq")
+                if is_mcq_u is not None:
+                    mcq_mask = is_mcq_u > 0.5
+                    c_vals = c_vals[mcq_mask] if mcq_mask.any() else c_vals[:0]
+                if c_vals.numel() > 0 and (not torch.is_grad_enabled() or c_vals.requires_grad):
+                    l_guess = c_vals.pow(2).mean()
+            elif c_guess_seq is not None:
+                c_act = c_guess_seq[loss_mask.bool()].float()
+                pos_c = c_act[c_act > 0.0]
+                if pos_c.numel() > 0:
+                    l_guess = pos_c.pow(2).mean()
+
         total_loss = (
             l_bce
             + beta_d_eff * l_diff
             + lambda_sparse_eff * l_sparse
             + lambda_eps_eff * l_eps
+            + self.lambda_c * l_guess
         )
 
         metrics = {
@@ -1069,6 +1114,8 @@ class ACDMMKTv3_2Loss(nn.Module):
             "loss_sparse": float(l_sparse.item()),
             "loss_eps": float(l_eps.item()),
         }
+        if has_3pl_guessing or self.lambda_c > 0.0:
+            metrics["loss_guess"] = float(l_guess.item())
         return total_loss, metrics
 
 

@@ -284,8 +284,13 @@ class EediDataset(Dataset):
         self.omega_q = torch.zeros(num_q, dtype=torch.float32)
         self.mu_concept = torch.full((num_q,), -0.1495, dtype=torch.float32)
         self.mu_prior = torch.full((num_q,), 0.4627, dtype=torch.float32)
-        self.M_patch_q = torch.zeros((num_q, 49), dtype=torch.float32)
-        self.patch_valid_mask = torch.ones((num_q, 49), dtype=torch.bool)
+        num_patches = (
+            int(bank_dict["acd_E_img_q"].size(1))
+            if ("acd_E_img_q" in bank_dict and bank_dict["acd_E_img_q"] is not None and bank_dict["acd_E_img_q"].ndim >= 2)
+            else 49
+        )
+        self.M_patch_q = torch.zeros((num_q, num_patches), dtype=torch.float32)
+        self.patch_valid_mask = torch.ones((num_q, num_patches), dtype=torch.bool)
 
         aux_source = None
         if "N_q_folds" in bank_dict and bank_dict["N_q_folds"] is not None:
@@ -460,6 +465,8 @@ class EediDataset(Dataset):
 
         if "ans_val_seq" in self.seq_data:
             item["ans_val_seq"] = self.seq_data["ans_val_seq"][idx]
+        if "quiz_id_seq" in self.seq_data:
+            item["quiz_id_seq"] = self.seq_data["quiz_id_seq"][idx]
         if "relative_quiz_pos" in self.seq_data:
             item["relative_quiz_pos"] = self.seq_data["relative_quiz_pos"][idx]
         if self.has_post_diag:
@@ -519,7 +526,11 @@ def get_eedi_dataloaders(
     for f in range(5):
         if f != val_fold:
             fold_file = os.path.join(data_dir, f"sequences_fold_{f}.pt")
-            train_fold_dicts.append(torch.load(fold_file, map_location="cpu"))
+            fd = torch.load(fold_file, map_location="cpu")
+            sidecar_file = os.path.join(data_dir, f"quiz_id_sidecar_fold_{f}.pt")
+            if os.path.exists(sidecar_file) and "quiz_id_seq" not in fd:
+                fd["quiz_id_seq"] = torch.load(sidecar_file, map_location="cpu")["quiz_id_seq"]
+            train_fold_dicts.append(fd)
 
     train_dataset = EediDataset(
         static_item_bank=static_item_bank,
@@ -532,9 +543,13 @@ def get_eedi_dataloaders(
     )
 
     val_file = os.path.join(data_dir, f"sequences_fold_{val_fold}.pt")
+    val_seq_dict = torch.load(val_file, map_location="cpu")
+    val_sidecar_file = os.path.join(data_dir, f"quiz_id_sidecar_fold_{val_fold}.pt")
+    if os.path.exists(val_sidecar_file) and "quiz_id_seq" not in val_seq_dict:
+        val_seq_dict["quiz_id_seq"] = torch.load(val_sidecar_file, map_location="cpu")["quiz_id_seq"]
     val_dataset = EediDataset(
         static_item_bank=static_item_bank,
-        sequences=val_file,
+        sequences=val_seq_dict,
         model_type=model_type,
         fold=val_fold,
         is_train=False,
@@ -549,6 +564,14 @@ def get_eedi_dataloaders(
     }[test_split.lower()]
     test_file = os.path.join(data_dir, test_filename)
     raw_test_data = torch.load(test_file, map_location="cpu")
+    test_sidecar_filename = {
+        "unified": "quiz_id_sidecar_test.pt",
+        "public": "quiz_id_sidecar_test_public.pt",
+        "private": "quiz_id_sidecar_test_private.pt",
+    }[test_split.lower()]
+    test_sidecar_file = os.path.join(data_dir, test_sidecar_filename)
+    if os.path.exists(test_sidecar_file) and "quiz_id_seq" not in raw_test_data:
+        raw_test_data["quiz_id_seq"] = torch.load(test_sidecar_file, map_location="cpu")["quiz_id_seq"]
     strided_test_data, test_eval_mask = build_eedi_test_strided_windows(
         raw_test_data,
         max_seq_len=200,

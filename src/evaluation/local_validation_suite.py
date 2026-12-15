@@ -148,6 +148,9 @@ def build_aligned_test_context(dataset_key: str, data_dir: str) -> Dict[str, Any
     if dataset_key == "eedi":
         ctx = EediTestContext(processed_dir=data_dir, test_split="unified", test_stride=100)
         seq_raw = torch.load(os.path.join(data_dir, "sequences_test.pt"), map_location="cpu")
+        sidecar_p = os.path.join(data_dir, "quiz_id_sidecar_test.pt")
+        if os.path.exists(sidecar_p) and "quiz_id_seq" not in seq_raw:
+            seq_raw["quiz_id_seq"] = torch.load(sidecar_p, map_location="cpu")["quiz_id_seq"]
         strided, eval_mask = build_eedi_test_strided_windows(seq_raw, max_seq_len=200, stride=100)
         em = eval_mask.bool()
         lag_days = torch.expm1(strided["norm_delta_t_lag"][em] * 16.11809565).numpy() / 86400.0
@@ -206,12 +209,16 @@ def build_aligned_test_context(dataset_key: str, data_dir: str) -> Dict[str, Any
     m_img_q = mod_masks[q_ids, 0] > 0.5
     m_img_s = mod_masks[q_ids, 2] > 0.5
     n_kc_q = kc_counts[q_ids]
+    s_ctx_np = bank["question_static_ctx"].numpy()
+    is_mcq_q = s_ctx_np[q_ids, 1] > 0.5
 
     strata = {
         "overall": np.ones(len(targets), dtype=bool),
         "q_stem_image": m_img_q,
         "q_text_only": ~m_img_q,
         "q_solution_image": m_img_s,
+        "is_mcq": is_mcq_q,
+        "fill_blank": ~is_mcq_q,
         "after_error": prev_r == 0,
         "after_correct": prev_r == 1,
         "freq_rare_le10": train_q_cnt <= 10,
@@ -838,6 +845,7 @@ def run_c12_monotonicity_audit(
 
     dtheta_vals: List[np.ndarray] = []
     dphat_vals: List[np.ndarray] = []
+    c_guess_vals: List[np.ndarray] = []
     faithful_cnt = 0
     total_cnt = 0
     max_recon_err = 0.0
@@ -849,6 +857,8 @@ def run_c12_monotonicity_audit(
 
     batch_size = 64
     L = strided["q_seq"].size(1)
+    is_pairwise_sub3 = hasattr(model.sub3, "kc_aware_decay") or hasattr(model.sub3, "split_batch_signal")
+    use_3pl = bool(getattr(model, "use_3pl_guessing", False))
 
     for start in range(0, len(chosen), batch_size):
         idx = chosen[start : start + batch_size]
@@ -875,6 +885,7 @@ def run_c12_monotonicity_audit(
             kc_first_b = None
 
         batch_flag_b = strided["batch_flag"][idx].to(device) if "batch_flag" in strided else None
+        quiz_id_b = strided["quiz_id_seq"][idx].to(device) if "quiz_id_seq" in strided else None
 
         v_post = None
         if model.post_diag_mode == "diagnostic" and "post_diag_vec" in strided:
@@ -887,6 +898,16 @@ def run_c12_monotonicity_audit(
         v_sol_b = cache["v_sol"][q_seq]
         tilde_mu_base = cache["tilde_mu"][q_seq]
         x_query_b = (c_C_b + d_q_b) if getattr(model, "query_decoupled", False) else None
+        leaf_kcs_b = model.bank_leaf_kcs[q_seq] if is_pairwise_sub3 else None
+        leaf_kc_mask_b = model.bank_kc_mask[q_seq] if is_pairwise_sub3 else None
+        is_mcq_b = model.bank_is_mcq[q_seq] if (use_3pl and hasattr(model, "bank_is_mcq")) else None
+
+        sub3_extra = (
+            {"leaf_kcs": leaf_kcs_b, "leaf_kc_mask": leaf_kc_mask_b, "quiz_id_seq": quiz_id_b}
+            if is_pairwise_sub3
+            else {}
+        )
+        sub4_extra = {"is_mcq": is_mcq_b} if use_3pl else {}
 
         # Reconstruction error & decision faithfulness (no grad needed)
         with torch.no_grad():
@@ -915,6 +936,7 @@ def run_c12_monotonicity_audit(
                 x_query_seq=x_query_b,
                 kc_first_flag=kc_first_b,
                 batch_flag=batch_flag_b,
+                **sub3_extra,
             )
             _, probs_var, theta_var, _ = model.sub4(
                 h_t=h_seq,
@@ -924,6 +946,7 @@ def run_c12_monotonicity_audit(
                 v_sol_t=v_sol_b,
                 tilde_mu_t=tilde_mu_var,
                 tilde_x_t=tilde_x_seq,
+                **sub4_extra,
             )
 
             with torch.no_grad():
@@ -931,7 +954,13 @@ def run_c12_monotonicity_audit(
                 p_sel = probs_var[m_np]
                 th_sel = theta_var[m_np]
                 mu_sel = tilde_mu_var[m_np]
-                faithful_cnt += int(((p_sel >= 0.5) == (th_sel >= mu_sel)).sum().item())
+                if use_3pl and getattr(model.sub4, "last_c_guess", None) is not None:
+                    c_sel = model.sub4.last_c_guess[m_np]
+                    thresh = 0.5 * (1.0 + c_sel)
+                    c_guess_vals.append(c_sel.detach().cpu().numpy())
+                else:
+                    thresh = 0.5
+                faithful_cnt += int(((p_sel >= thresh) == (th_sel >= mu_sel)).sum().item())
                 total_cnt += int(p_sel.numel())
 
             for t_idx in active_t:
@@ -967,8 +996,9 @@ def run_c12_monotonicity_audit(
                     x_query_seq=x_query_b,
                     kc_first_flag=kc_first_b,
                     batch_flag=batch_flag_b,
+                    **sub3_extra,
                 )
-                _, p0, _, _ = model.sub4(h0, c_C_b, d_q_b, v_stem_b, v_sol_b, tilde_mu_base, tx0)
+                _, p0, _, _ = model.sub4(h0, c_C_b, d_q_b, v_stem_b, v_sol_b, tilde_mu_base, tx0, **sub4_extra)
 
                 for t_idx in sample_steps:
                     smask = em_b[:, t_idx]
@@ -993,15 +1023,17 @@ def run_c12_monotonicity_audit(
                             x_query_seq=x_query_b,
                             kc_first_flag=kc_first_b,
                             batch_flag=batch_flag_b,
+                            **sub3_extra,
                         )
-                        _, pp, _, _ = model.sub4(hp, c_C_b, d_q_b, v_stem_b, v_sol_b, tmu_pert, txp)
+                        _, pp, _, _ = model.sub4(hp, c_C_b, d_q_b, v_stem_b, v_sol_b, tmu_pert, txp, **sub4_extra)
                         cf_violations[dlt] += int((pp[smask, t_idx] > p0[smask, t_idx]).sum().item())
 
     dth = np.concatenate(dtheta_vals)
     dph = np.concatenate(dphat_vals)
-    return {
+    res_dict = {
         "num_evaluated_steps": int(len(dph)),
         "num_windows_audited": int(len(chosen)),
+        "is_3pl_irt": bool(use_3pl),
         "decision_faithfulness_pct": float(100.0 * faithful_cnt / max(total_cnt, 1)),
         "max_additive_reconstruction_err": float(max_recon_err),
         "dtheta_dmu_abs_mean": float(np.mean(np.abs(dth))),
@@ -1016,6 +1048,15 @@ def run_c12_monotonicity_audit(
             f"+{d}": float(100.0 * cnt / max(cf_total, 1)) for d, cnt in cf_violations.items()
         },
     }
+    if c_guess_vals:
+        cg_np = np.concatenate(c_guess_vals)
+        res_dict["c_guess_stats"] = {
+            "mean": float(np.mean(cg_np)),
+            "std": float(np.std(cg_np)),
+            "min": float(np.min(cg_np)),
+            "max": float(np.max(cg_np)),
+        }
+    return res_dict
 
 
 # ---------------------------------------------------------------------------

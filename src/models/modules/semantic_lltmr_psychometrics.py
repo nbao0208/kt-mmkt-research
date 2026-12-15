@@ -36,6 +36,7 @@ class SemanticConceptEncoder(nn.Module):
         concept_mode: str = "zero_layer_semantic",
         gcn_layers: int = 1,
         dropout: float = 0.15,
+        use_multimodal: bool = True,
     ):
         """
         Initialize SemanticConceptEncoder.
@@ -47,6 +48,7 @@ class SemanticConceptEncoder(nn.Module):
             concept_mode: Either "zero_layer_semantic" (default) or "pairwise_gcn".
             gcn_layers: Number of co-occurrence GCN propagation layers when concept_mode="pairwise_gcn" (default: 1).
             dropout: Dropout probability applied after GCN activation.
+            use_multimodal: Whether to use pretrained semantic KC embeddings (True) or discrete ID embeddings (False).
         """
         super().__init__()
         mode = str(concept_mode).lower()
@@ -60,8 +62,15 @@ class SemanticConceptEncoder(nn.Module):
         self.d_model = int(d_model)
         self.concept_mode = mode
         self.gcn_layers = max(1, int(gcn_layers))
+        self.use_multimodal = bool(use_multimodal)
 
-        self.kc_proj = nn.Linear(self.d_raw_kc, self.d_model)
+        if self.use_multimodal:
+            self.kc_proj = nn.Linear(self.d_raw_kc, self.d_model)
+            self.discrete_kc_emb = None
+        else:
+            self.kc_proj = None
+            self.discrete_kc_emb = nn.Embedding(self.num_kcs, self.d_model)
+            nn.init.normal_(self.discrete_kc_emb.weight, std=0.02)
         self.norm_kc = nn.LayerNorm(self.d_model)
         self.dropout = nn.Dropout(dropout)
 
@@ -102,7 +111,7 @@ class SemanticConceptEncoder(nn.Module):
 
     def compute_all_kc_embeddings(
         self,
-        raw_kc_emb: torch.Tensor,
+        raw_kc_emb: Optional[torch.Tensor] = None,
         adj_co: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         """
@@ -115,7 +124,10 @@ class SemanticConceptEncoder(nn.Module):
         Returns:
             Normalized concept embedding matrix [|K|, d_model].
         """
-        proj = self.kc_proj(raw_kc_emb.float())
+        if self.use_multimodal and self.kc_proj is not None:
+            proj = self.kc_proj(raw_kc_emb.float())
+        else:
+            proj = self.discrete_kc_emb.weight.float()
         if self.concept_mode == "zero_layer_semantic":
             return self.norm_kc(proj)
 
@@ -164,6 +176,7 @@ class LLTMRPsychometricDecomposer(nn.Module):
         use_solution: bool = True,
         use_visual: bool = True,
         use_lltm_r_residual: bool = True,
+        use_multimodal: bool = True,
     ):
         """
         Initialize LLTMRPsychometricDecomposer.
@@ -180,6 +193,7 @@ class LLTMRPsychometricDecomposer(nn.Module):
             use_solution: Whether solution algorithmic stream is enabled.
             use_visual: Whether stem visual stream is enabled.
             use_lltm_r_residual: Whether per-item residual epsilon_q is enabled (default: True).
+            use_multimodal: Whether multimodal content branches are enabled (False = Pure KC).
         """
         super().__init__()
         self.d_model = int(d_model)
@@ -188,6 +202,7 @@ class LLTMRPsychometricDecomposer(nn.Module):
         self.use_solution = bool(use_solution)
         self.use_visual = bool(use_visual)
         self.use_lltm_r_residual = bool(use_lltm_r_residual)
+        self.use_multimodal = bool(use_multimodal)
 
         # 2.1 Semantic Concept Encoder
         self.concept_encoder = SemanticConceptEncoder(
@@ -197,26 +212,35 @@ class LLTMRPsychometricDecomposer(nn.Module):
             concept_mode=concept_mode,
             gcn_layers=gcn_layers,
             dropout=dropout,
+            use_multimodal=self.use_multimodal,
         )
 
         # 2.2 LLTM-R Difficulty Heads (strictly bias-free projections)
-        self.fc_txt_hidden = nn.Linear(d_model, d_model, bias=False)
-        self.fc_txt_out = nn.Linear(d_model, 1, bias=False)
-        nn.init.normal_(self.fc_txt_out.weight, std=0.01)
+        if self.use_multimodal:
+            self.fc_txt_hidden = nn.Linear(d_model, d_model, bias=False)
+            self.fc_txt_out = nn.Linear(d_model, 1, bias=False)
+            nn.init.normal_(self.fc_txt_out.weight, std=0.01)
 
-        if self.use_visual:
-            self.fc_vis_hidden = nn.Linear(d_model, d_model, bias=False)
-            self.fc_vis_out = nn.Linear(d_model, 1, bias=False)
-            nn.init.normal_(self.fc_vis_out.weight, std=0.01)
+            if self.use_visual:
+                self.fc_vis_hidden = nn.Linear(d_model, d_model, bias=False)
+                self.fc_vis_out = nn.Linear(d_model, 1, bias=False)
+                nn.init.normal_(self.fc_vis_out.weight, std=0.01)
+            else:
+                self.fc_vis_hidden = None
+                self.fc_vis_out = None
+
+            if self.use_solution:
+                self.fc_sol_hidden = nn.Linear(d_model, d_model, bias=False)
+                self.fc_sol_out = nn.Linear(d_model, 1, bias=False)
+                nn.init.normal_(self.fc_sol_out.weight, std=0.01)
+            else:
+                self.fc_sol_hidden = None
+                self.fc_sol_out = None
         else:
+            self.fc_txt_hidden = None
+            self.fc_txt_out = None
             self.fc_vis_hidden = None
             self.fc_vis_out = None
-
-        if self.use_solution:
-            self.fc_sol_hidden = nn.Linear(d_model, d_model, bias=False)
-            self.fc_sol_out = nn.Linear(d_model, 1, bias=False)
-            nn.init.normal_(self.fc_sol_out.weight, std=0.01)
-        else:
             self.fc_sol_hidden = None
             self.fc_sol_out = None
 
@@ -228,21 +252,27 @@ class LLTMRPsychometricDecomposer(nn.Module):
             self.item_diff_residual = None
 
         # 2.3 Content Variation Projector MLP_d (no 1D Gram-Schmidt projection)
-        in_dim = 2 * d_model if self.use_solution else d_model
-        self.mlp_d = nn.Sequential(
-            nn.Linear(in_dim, d_model),
-            nn.GELU(),
-            nn.Dropout(dropout),
-            nn.Linear(d_model, d_model),
-        )
-        self.norm_d_raw = nn.LayerNorm(d_model)
+        if self.use_multimodal:
+            in_dim = 2 * d_model if self.use_solution else d_model
+            self.mlp_d = nn.Sequential(
+                nn.Linear(in_dim, d_model),
+                nn.GELU(),
+                nn.Dropout(dropout),
+                nn.Linear(d_model, d_model),
+            )
+            self.norm_d_raw = nn.LayerNorm(d_model)
+        else:
+            self.mlp_d = None
+            self.norm_d_raw = None
 
     def content_difficulty_modules(self) -> list:
         """
         Return the list of active content difficulty projection modules
         (W_txt, w_txt, W_vis, w_vis, W_sol, w_sol) frozen during Stage 2 in ACD-MMKTv3.2.
         """
-        modules = [self.fc_txt_hidden, self.fc_txt_out]
+        modules = []
+        if self.fc_txt_hidden is not None and self.fc_txt_out is not None:
+            modules.extend([self.fc_txt_hidden, self.fc_txt_out])
         if self.fc_vis_hidden is not None and self.fc_vis_out is not None:
             modules.extend([self.fc_vis_hidden, self.fc_vis_out])
         if self.fc_sol_hidden is not None and self.fc_sol_out is not None:
@@ -317,32 +347,38 @@ class LLTMRPsychometricDecomposer(nn.Module):
         mu_concept = mu_concept_prior.view(-1).float()
         m_img_flat = m_img_q.view(-1).float()
 
-        # Isolate inputs to content difficulty heads when frozen in Stage 2
-        u_txt_in = u_txt_q.detach().float() if detach_content_diff_inputs else u_txt_q.float()
-        u_cross_in = u_cross_q.detach().float() if detach_content_diff_inputs else u_cross_q.float()
-        bar_lam_in = bar_lambda_q.detach().view(-1).float() if detach_content_diff_inputs else bar_lambda_q.view(-1).float()
-        v_sol_in = v_sol.detach().float() if detach_content_diff_inputs else v_sol.float()
-
-        # Stem text cognitive load
-        h_txt = F.gelu(self.fc_txt_hidden(u_txt_in))
-        delta_mu_txt = self.fc_txt_out(h_txt).squeeze(-1).float()
-
-        # Bidirectional signed visual cognitive load in [-gamma_vis, +gamma_vis]
-        if self.use_visual and self.fc_vis_hidden is not None and self.fc_vis_out is not None:
-            h_vis = F.gelu(self.fc_vis_hidden(u_cross_in))
-            raw_vis = self.fc_vis_out(h_vis).squeeze(-1).float()
-            delta_mu_vis = self.gamma_vis * torch.tanh(raw_vis) * m_img_flat
+        if not self.use_multimodal or self.fc_txt_hidden is None or self.fc_txt_out is None:
+            delta_mu_txt = torch.zeros_like(mu_concept)
+            delta_mu_vis = torch.zeros_like(mu_concept)
+            delta_mu_stem = torch.zeros_like(mu_concept)
+            delta_mu_sol = torch.zeros_like(mu_concept)
         else:
-            delta_mu_vis = torch.zeros_like(delta_mu_txt)
+            # Isolate inputs to content difficulty heads when frozen in Stage 2
+            u_txt_in = u_txt_q.detach().float() if detach_content_diff_inputs else u_txt_q.float()
+            u_cross_in = u_cross_q.detach().float() if detach_content_diff_inputs else u_cross_q.float()
+            bar_lam_in = bar_lambda_q.detach().view(-1).float() if detach_content_diff_inputs else bar_lambda_q.view(-1).float()
+            v_sol_in = v_sol.detach().float() if detach_content_diff_inputs else v_sol.float()
 
-        delta_mu_stem = delta_mu_txt + m_img_flat * bar_lam_in * delta_mu_vis
+            # Stem text cognitive load
+            h_txt = F.gelu(self.fc_txt_hidden(u_txt_in))
+            delta_mu_txt = self.fc_txt_out(h_txt).squeeze(-1).float()
 
-        # Solution algorithmic load
-        if self.use_solution and self.fc_sol_hidden is not None and self.fc_sol_out is not None:
-            h_sol = F.gelu(self.fc_sol_hidden(v_sol_in))
-            delta_mu_sol = self.fc_sol_out(h_sol).squeeze(-1).float()
-        else:
-            delta_mu_sol = torch.zeros_like(delta_mu_stem)
+            # Bidirectional signed visual cognitive load in [-gamma_vis, +gamma_vis]
+            if self.use_visual and self.fc_vis_hidden is not None and self.fc_vis_out is not None:
+                h_vis = F.gelu(self.fc_vis_hidden(u_cross_in))
+                raw_vis = self.fc_vis_out(h_vis).squeeze(-1).float()
+                delta_mu_vis = self.gamma_vis * torch.tanh(raw_vis) * m_img_flat
+            else:
+                delta_mu_vis = torch.zeros_like(delta_mu_txt)
+
+            delta_mu_stem = delta_mu_txt + m_img_flat * bar_lam_in * delta_mu_vis
+
+            # Solution algorithmic load
+            if self.use_solution and self.fc_sol_hidden is not None and self.fc_sol_out is not None:
+                h_sol = F.gelu(self.fc_sol_hidden(v_sol_in))
+                delta_mu_sol = self.fc_sol_out(h_sol).squeeze(-1).float()
+            else:
+                delta_mu_sol = torch.zeros_like(delta_mu_stem)
 
         # Item-specific LLTM-R residual epsilon_q (strictly 0 in Stage 1 and for unseen questions)
         if enable_residual and self.item_diff_residual is not None:
@@ -360,13 +396,18 @@ class LLTMRPsychometricDecomposer(nn.Module):
         mu_q = torch.sigmoid(tilde_mu)
 
         # Direct content variation vector d^q without 1D Gram-Schmidt
-        mlp_in = torch.cat([v_stem, v_sol], dim=-1) if self.use_solution else v_stem
-        d_q = self.norm_d_raw(self.mlp_d(mlp_in.float()))
-
-        # Dual decoupled exercise representations (Section 2.3)
         c_fp32 = c_C.float()
-        x_q = c_fp32 + mu_q.unsqueeze(-1) * d_q
-        x_query = c_fp32 + d_q
+        if not self.use_multimodal or self.mlp_d is None or self.norm_d_raw is None:
+            d_q = torch.zeros_like(c_fp32)
+            x_q = c_fp32
+            x_query = c_fp32
+        else:
+            mlp_in = torch.cat([v_stem, v_sol], dim=-1) if self.use_solution else v_stem
+            d_q = self.norm_d_raw(self.mlp_d(mlp_in.float()))
+
+            # Dual decoupled exercise representations (Section 2.3)
+            x_q = c_fp32 + mu_q.unsqueeze(-1) * d_q
+            x_query = c_fp32 + d_q
 
         return {
             "mu_concept": mu_concept,

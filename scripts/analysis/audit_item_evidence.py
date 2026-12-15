@@ -401,10 +401,10 @@ def _load_sub1_module(dataset_key: str, model_key: str, item_bank: Dict[str, Any
     return sub1, c_C_all
 
 
-def compute_patch_visual_stats(img_path: Path) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+def compute_patch_visual_stats(img_path: Path, grid_size: int = 7) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
-    Compute 49-element patch foreground ink density, edge density, and color saturation
-    from a 224x224 letterboxed PNG divided into a 7x7 grid of 32x32 patches.
+    Compute P = grid_size^2 patch foreground ink density, edge density, and color saturation
+    from a 224x224 letterboxed PNG divided into a grid_size x grid_size grid.
     """
     with Image.open(img_path) as im:
         arr = np.asarray(im.convert("RGB"), dtype=np.float32)  # [224, 224, 3]
@@ -416,13 +416,17 @@ def compute_patch_visual_stats(img_path: Path) -> Tuple[np.ndarray, np.ndarray, 
     sat = (arr.max(axis=2) - arr.min(axis=2)) / 255.0
     ink = (gray < 240.0).astype(np.float32)
 
-    ink_p = np.zeros(49, dtype=np.float64)
-    edge_p = np.zeros(49, dtype=np.float64)
-    sat_p = np.zeros(49, dtype=np.float64)
-    for idx in range(49):
-        r, c = idx // 7, idx % 7
-        y0, y1 = r * 32, (r + 1) * 32
-        x0, x1 = c * 32, (c + 1) * 32
+    h_img, w_img = arr.shape[:2]
+    num_patches = grid_size * grid_size
+    ink_p = np.zeros(num_patches, dtype=np.float64)
+    edge_p = np.zeros(num_patches, dtype=np.float64)
+    sat_p = np.zeros(num_patches, dtype=np.float64)
+    for idx in range(num_patches):
+        r, c = idx // grid_size, idx % grid_size
+        y0 = (r * h_img) // grid_size
+        y1 = ((r + 1) * h_img) // grid_size
+        x0 = (c * w_img) // grid_size
+        x1 = ((c + 1) * w_img) // grid_size
         ink_p[idx] = float(ink[y0:y1, x0:x1].mean())
         edge_p[idx] = float(grad[y0:y1, x0:x1].mean())
         sat_p[idx] = float(sat[y0:y1, x0:x1].mean())

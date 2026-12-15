@@ -381,3 +381,101 @@ def test_colab_notebook_json_valid():
     assert "scripts/run_colab_fold0_v3_2_validation.py" in full_src
     assert "tests/test_v3_2_validation_suite.py" in full_src
     assert "--synthesize-only" in full_src
+
+
+def test_pairwise_sub3_score_reconstruction_exact():
+    from src.evaluation.v3_2_local_validation import _recompute_pairwise_sub3_scores
+
+    num_q = 40
+    bank = _make_synthetic_bank(num_q=num_q)
+    seq_data = _make_synthetic_seq_data(B=3, L=12, num_q=num_q, bank=bank)
+    for use_attn in (True, False):
+        model = ACDMMKTv3_2(
+            static_item_bank=bank,
+            d_model=128,
+            num_heads=4,
+            max_seq_len=12,
+            use_exercise_attn=use_attn,
+            dropout=0.0,
+        )
+        model.eval()
+        mu_prior = torch.zeros(num_q)
+        model.precompute_item_bank_cache(mu_prior)
+        cache = model.cached_item_properties
+        q_seq = seq_data["q_seq"]
+        r_seq = seq_data["r_seq"]
+        c_C = cache["c_C"][q_seq]
+        mu_q = cache["mu_q"][q_seq]
+        d_q = cache["d_q"][q_seq]
+        x_q = cache["x_q"][q_seq]
+        x_query = cache["x_query"][q_seq]
+        lag = seq_data["norm_delta_t_lag"]
+        kc = seq_data["norm_delta_t_kc"]
+        kcf = seq_data["kc_first_flag"]
+        bf = seq_data["batch_flag"]
+
+        with torch.no_grad():
+            _, _, alpha_fwd = model.sub3(
+                x_q, c_C, mu_q, d_q, r_seq, lag, kc, None,
+                x_query_seq=x_query, kc_first_flag=kcf, batch_flag=bf,
+            )
+            rec = _recompute_pairwise_sub3_scores(model.sub3, x_q, x_query, lag, kc, kcf, bf)
+            L = q_seq.size(1)
+            cmask = torch.triu(torch.ones(L, L, dtype=torch.bool), diagonal=0)
+            sc = rec["raw_scores"].masked_fill(cmask.unsqueeze(0).unsqueeze(0), -1e9)
+            sc_s = sc.clone()
+            sc_s[:, :, 0, :] = 0.0
+            aw = torch.softmax(sc_s.float(), dim=-1).masked_fill(cmask.unsqueeze(0).unsqueeze(0), 0.0)
+            aw[:, :, 0, :] = 0.0
+            alpha_rec = aw.mean(dim=1)
+            assert torch.allclose(alpha_fwd, alpha_rec, atol=1e-5)
+
+
+def test_sign_contradiction_definitions():
+    from src.evaluation.v3_2_local_validation import compute_sign_disagreement_metrics
+
+    content_dev = np.array([0.40, -0.30, 0.20, 0.20, -0.02])
+    eps_q = np.array([-0.01, 0.10, -0.25, 0.10, 0.15])
+    mask = np.ones(5, dtype=bool)
+    res = compute_sign_disagreement_metrics(content_dev, eps_q, mask)
+    # raw: items 0, 1, 2, 4 disagree -> 4/5 = 0.80
+    assert np.isclose(res["raw_sign_disagreement_rate"], 0.80)
+    # material (|c|>0.05 & |e|>0.05 & opposite): items 1, 2 -> 2/5 = 0.40
+    assert np.isclose(res["material_sign_contradiction_rate"], 0.40)
+    # total_sign_flip (|c|>0.05 & sign(c) != sign(c+e)): item 2 -> 1/5 = 0.20
+    assert np.isclose(res["total_sign_flip_rate"], 0.20)
+
+
+def test_pairwise_adversarial_attention_and_c10_shares():
+    from src.evaluation.v3_2_local_validation import run_c8_c9_c10_c12_diagnostics
+
+    num_q = 40
+    bank = _make_synthetic_bank(num_q=num_q)
+    seq_data = _make_synthetic_seq_data(B=6, L=24, num_q=num_q, bank=bank)
+    model = ACDMMKTv3_2(
+        static_item_bank=bank,
+        d_model=128,
+        num_heads=4,
+        max_seq_len=24,
+        post_diag_mode="diagnostic",
+    )
+    model.eval()
+    ctx = {
+        "strided_seq": seq_data,
+        "eval_mask": seq_data["eval_mask"],
+    }
+    diag = run_c8_c9_c10_c12_diagnostics(
+        dataset_key="eedi",
+        model=model,
+        static_item_bank=bank,
+        ctx=ctx,
+        mu_concept_prior=torch.zeros(num_q),
+        device=torch.device("cpu"),
+        adv_steps=2,
+    )
+    shares = diag["c10_pairwise_ebbinghaus"]["empirical_distance_share"]
+    total_pct = shares["step_share_pct"] + shares["time_share_pct"] + shares["kc_share_pct"]
+    assert np.isclose(total_pct, 100.0, atol=1e-4)
+    adv = diag["c12_adversarial_attention"]
+    assert adv["mean_jsd_nats"] >= 0.0 and np.isfinite(adv["mean_jsd_nats"])
+    assert adv["mean_tvd"] >= 0.0 and np.isfinite(adv["mean_tvd"])

@@ -63,6 +63,12 @@ class ACDMMKTv3_2(nn.Module):
         use_exercise_attn: bool = True,
         use_lltm_r_residual: bool = True,
         post_diag_mode: str = "none",
+        use_multimodal: bool = True,
+        use_3pl_guessing: bool = False,
+        max_guess: float = 0.25,
+        is_mcq_ctx_idx: int = 0,
+        kc_aware_decay: bool = False,
+        split_batch_signal: bool = False,
     ):
         """
         Initialize ACDMMKTv3_2.
@@ -85,6 +91,12 @@ class ACDMMKTv3_2(nn.Module):
             use_exercise_attn: Whether Stream 1 applies Causal Self-Attention (True=standard, False=lite).
             use_lltm_r_residual: Whether LLTM-R item-specific residual epsilon_q is enabled in Stage 2 (True).
             post_diag_mode: Causal history post-diagnostic mode ("none", "behavioral", or "diagnostic").
+            use_multimodal: Whether multimodal content branches are enabled (False = Pure KC).
+            use_3pl_guessing: Whether Format-Conditioned Bounded 3PL-IRT guessing c_q is enabled (default: False).
+            max_guess: Upper bound for 3PL guessing probability on MCQs (default: 0.25).
+            is_mcq_ctx_idx: Column index in question_static_ctx encoding MCQ format flag (0=Eedi, 1=XES3G5M).
+            kc_aware_decay: Whether C10 splits |t-tau| into same-KC and other-KC intervening counts (default: False).
+            split_batch_signal: Whether C10 splits batch_flag into is_zero_dt and same_quiz_pair (default: False).
         """
         super().__init__()
         self.d_model = int(d_model)
@@ -101,10 +113,15 @@ class ACDMMKTv3_2(nn.Module):
         self.use_exercise_attn = bool(use_exercise_attn)
         self.use_lltm_r_residual = bool(use_lltm_r_residual)
         self.post_diag_mode = str(post_diag_mode).lower()
+        self.use_multimodal = bool(use_multimodal)
+        self.use_3pl_guessing = bool(use_3pl_guessing)
+        self.max_guess = float(max_guess)
+        self.is_mcq_ctx_idx = int(is_mcq_ctx_idx)
+        self.kc_aware_decay = bool(kc_aware_decay)
+        self.split_batch_signal = bool(split_batch_signal)
 
         # Compatibility flags for shared audit and explainability tools
         self.query_decoupled = True
-        self.use_multimodal = True
         self.unanchored_concept = False
 
         # Register Static Item Bank tensors as non-persistent buffers
@@ -130,10 +147,17 @@ class ACDMMKTv3_2(nn.Module):
             persistent=False,
         )
 
+        num_patches = int(self.acd_E_img_q.size(1)) if self.acd_E_img_q.ndim >= 2 else 49
         if "M_patch_q" in static_item_bank and static_item_bank["M_patch_q"] is not None:
             self.register_buffer("bank_M_patch_q", static_item_bank["M_patch_q"].float(), persistent=False)
         else:
-            self.register_buffer("bank_M_patch_q", torch.zeros((self.num_questions, 49), dtype=torch.float32), persistent=False)
+            self.register_buffer("bank_M_patch_q", torch.zeros((self.num_questions, num_patches), dtype=torch.float32), persistent=False)
+
+        if 0 <= self.is_mcq_ctx_idx < self.bank_static_ctx.size(1):
+            is_mcq_vec = (self.bank_static_ctx[:, self.is_mcq_ctx_idx] > 0.5).float()
+        else:
+            is_mcq_vec = torch.ones(self.num_questions, dtype=torch.float32)
+        self.register_buffer("bank_is_mcq", is_mcq_vec, persistent=False)
 
         # Persistent buffers so checkpoint reload automatically restores stage & seen-item mask
         self.register_buffer("training_stage_buf", torch.tensor(1, dtype=torch.int64), persistent=True)
@@ -169,9 +193,9 @@ class ACDMMKTv3_2(nn.Module):
             d_model=self.d_model,
             d_static_ctx=15,
             dropout=self.dropout_rate,
-            use_visual=self.use_visual,
-            use_solution=self.use_solution,
-            use_multimodal=True,
+            use_visual=self.use_visual and self.use_multimodal,
+            use_solution=self.use_solution and self.use_multimodal,
+            use_multimodal=self.use_multimodal,
             has_solution_images=has_solution_images,
         )
 
@@ -188,6 +212,7 @@ class ACDMMKTv3_2(nn.Module):
             use_solution=self.use_solution,
             use_visual=self.use_visual,
             use_lltm_r_residual=self.use_lltm_r_residual,
+            use_multimodal=self.use_multimodal,
         )
 
         # Subsystem 3: Query-Decoupled Pairwise Real-Time Monotonic Retriever
@@ -205,18 +230,22 @@ class ACDMMKTv3_2(nn.Module):
             dropout=self.dropout_rate,
             d_post_diag=self.d_post_diag,
             use_exercise_attn=self.use_exercise_attn,
+            kc_aware_decay=self.kc_aware_decay,
+            split_batch_signal=self.split_batch_signal,
         )
 
-        # Subsystem 4: Identifiable Hadamard Ability & Monotonic 2PL-IRT
+        # Subsystem 4: Identifiable Hadamard Ability & Monotonic 2PL/3PL-IRT
         self.sub4 = Identifiable2PLIRT(
             d_model=self.d_model,
             delta_a=self.delta_a,
             use_deep_irt=True,
             use_solution=self.use_solution,
-            use_multimodal=True,
+            use_multimodal=self.use_multimodal,
             ability_interaction_mode="hadamard",
             discrimination_mode="content_2pl",
             num_questions=self.num_questions,
+            use_3pl_guessing=self.use_3pl_guessing,
+            max_guess=self.max_guess,
         )
 
         self.cached_item_properties: Optional[Dict[str, torch.Tensor]] = None
@@ -298,22 +327,6 @@ class ACDMMKTv3_2(nn.Module):
         self.seen_item_mask.copy_(mask)
         self.clear_item_bank_cache()
 
-    def enable_single_stage_joint_ablation(self) -> None:
-        """
-        Configure single-stage joint ablation mode (used exclusively for Suite-2 ablation):
-        unlocks item_diff_residual epsilon_q alongside trainable Subsystem 1 and all 6
-        content difficulty heads without Stage-2 input detachment.
-        """
-        self.training_stage_buf.fill_(2)
-        self.detach_content_in_stage2 = False
-        for p in self.sub1.parameters():
-            p.requires_grad = True
-        for p in self.sub2.concept_encoder.parameters():
-            p.requires_grad = True
-        self.sub2.set_content_difficulty_trainable(True)
-        self.sub2.set_residual_trainable(True, reset_zero=True)
-        self.clear_item_bank_cache()
-
     def compute_all_kc_embeddings(self) -> torch.Tensor:
         """Compute concept embeddings E_K across all KCs in the knowledge bank."""
         return self.sub2.concept_encoder.compute_all_kc_embeddings(
@@ -384,14 +397,22 @@ class ACDMMKTv3_2(nn.Module):
             detach_content_diff_inputs=(is_stage2 and self.detach_content_in_stage2),
         )
 
-        # 4. Subsystem 4 Content Discrimination a_q
-        disc_in = (
-            torch.cat([c_C, sub1_out["v_stem"], sub1_out["v_sol"]], dim=-1)
-            if self.use_solution
-            else torch.cat([c_C, sub1_out["v_stem"]], dim=-1)
-        )
+        # 4. Subsystem 4 Content Discrimination a_q and optional 3PL guessing c_q
+        if not self.use_multimodal:
+            disc_in = c_C
+        elif self.use_solution:
+            disc_in = torch.cat([c_C, sub1_out["v_stem"], sub1_out["v_sol"]], dim=-1)
+        else:
+            disc_in = torch.cat([c_C, sub1_out["v_stem"]], dim=-1)
         raw_a = self.sub4.fc_a(disc_in).squeeze(-1).float()
         a_q = F.softplus(raw_a) + self.delta_a
+        is_mcq_u = self.bank_is_mcq[q_ids]
+        c_q = self.sub4.compute_guessing(
+            c_C_t=c_C,
+            v_stem_t=sub1_out["v_stem"],
+            v_sol_t=sub1_out["v_sol"],
+            is_mcq=is_mcq_u,
+        )
 
         return {
             "q_ids": q_ids,
@@ -417,6 +438,8 @@ class ACDMMKTv3_2(nn.Module):
             "x_q": sub2_out["x_q"],
             "x_query": sub2_out["x_query"],
             "a_q": a_q,
+            "c_guess": c_q,
+            "is_mcq": is_mcq_u,
         }
 
     def forward_items(
@@ -673,6 +696,11 @@ class ACDMMKTv3_2(nn.Module):
             else:
                 v_post_diag = torch.zeros((B, L, self.d_post_diag), device=device, dtype=torch.float32)
 
+        leaf_kcs_seq = batch.get("leaf_kcs", self.bank_leaf_kcs[q_seq])
+        leaf_kc_mask_seq = batch.get("leaf_kc_mask", self.bank_kc_mask[q_seq])
+        is_mcq_seq = self.bank_is_mcq[q_seq]
+        quiz_id_seq = batch.get("quiz_id_seq")
+
         h_seq, tilde_x_seq, alpha_ret = self.sub3(
             x_seq=x_seq,
             c_C_seq=c_C_seq,
@@ -685,10 +713,13 @@ class ACDMMKTv3_2(nn.Module):
             x_query_seq=x_query_seq,
             kc_first_flag=kc_first_flag,
             batch_flag=batch.get("batch_flag"),
+            leaf_kcs=leaf_kcs_seq,
+            leaf_kc_mask=leaf_kc_mask_seq,
+            quiz_id_seq=quiz_id_seq,
         )
 
         # -------------------------------------------------------------
-        # Subsystem 4: Monotonic 2PL-IRT Readout
+        # Subsystem 4: Monotonic 2PL/3PL-IRT Readout
         # -------------------------------------------------------------
         logits, probs, theta, a_disc = self.sub4(
             h_t=h_seq,
@@ -699,6 +730,12 @@ class ACDMMKTv3_2(nn.Module):
             tilde_mu_t=tilde_mu_seq,
             tilde_x_t=tilde_x_seq,
             q_ids_seq=q_seq,
+            is_mcq=is_mcq_seq,
+        )
+        c_guess_seq = (
+            self.sub4.last_c_guess
+            if (self.use_3pl_guessing and self.sub4.last_c_guess is not None)
+            else torch.zeros_like(logits)
         )
 
         # Full Q_train residual vector for Stage 2 L2 penalty (1/|Q_train| sum_{q in Q_train} eps_q^2)
@@ -711,6 +748,8 @@ class ACDMMKTv3_2(nn.Module):
             "probs": probs,
             "theta": theta,
             "a_disc": a_disc,
+            "c_guess": c_guess_seq,
+            "is_mcq": is_mcq_seq,
             "tilde_mu": tilde_mu_seq,
             "clean_tilde_mu": clean_tilde_mu_seq,
             "mu_q": mu_q_seq,
@@ -787,17 +826,20 @@ class ACDMMKTv3_2(nn.Module):
         tilde_mu_val = float(outputs["tilde_mu"][sample_idx, t].item())
         mu_q_val = float(outputs["mu_q"][sample_idx, t].item())
         a_val = float(outputs["a_disc"][sample_idx, t].item())
+        c_val = float(outputs["c_guess"][sample_idx, t].item()) if "c_guess" in outputs else 0.0
         p_hat_val = float(outputs["probs"][sample_idx, t].item())
         delta_gap_val = theta_val - tilde_mu_val
+        thresh_val = 0.5 * (1.0 + c_val) if self.use_3pl_guessing else 0.5
 
         tier1 = {
             "theta": theta_val,
             "tilde_mu": tilde_mu_val,
             "mu_q": mu_q_val,
             "a_disc": a_val,
+            "c_guess": c_val,
             "p_hat": p_hat_val,
             "delta_gap": delta_gap_val,
-            "prediction_faithful": bool((p_hat_val >= 0.5) == (delta_gap_val >= 0.0)),
+            "prediction_faithful": bool((p_hat_val >= thresh_val) == (delta_gap_val >= 0.0)),
         }
 
         # Tier 2: Two-Stage 4-Term LLTM-R Difficulty Source Anatomy + rho_content

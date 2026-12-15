@@ -67,6 +67,11 @@ class ACDMMKTv3_2Trainer:
         lambda_epsilon: float = 0.05,
         kappa: float = 10.0,
         stage2_freeze_sub1: bool = False,
+        lambda_c: float = 0.0,
+        beta_d_stage1_min: Optional[float] = None,
+        beta_d_hold_epochs: int = 10,
+        random_prefix_prob: float = 0.0,
+        random_prefix_min_len: int = 50,
         logger: Optional[Any] = None,
     ):
         """
@@ -181,6 +186,11 @@ class ACDMMKTv3_2Trainer:
         self.lambda_epsilon = float(lambda_epsilon)
         self.kappa = float(kappa)
         self.stage2_freeze_sub1 = bool(stage2_freeze_sub1)
+        self.lambda_c = float(lambda_c)
+        self.beta_d_stage1_min = float(beta_d_stage1_min) if beta_d_stage1_min is not None else None
+        self.beta_d_hold_epochs = max(0, int(beta_d_hold_epochs))
+        self.random_prefix_prob = float(random_prefix_prob)
+        self.random_prefix_min_len = max(2, int(random_prefix_min_len))
         self.logger = logger or get_logger("acd_v3_2_trainer")
 
         os.makedirs(self.save_dir, exist_ok=True)
@@ -190,6 +200,7 @@ class ACDMMKTv3_2Trainer:
             lambda_sparse=self.lambda_sparse,
             lambda_epsilon=self.lambda_epsilon,
             kappa=self.kappa,
+            lambda_c=self.lambda_c,
         )
 
         self.scaler = self._make_grad_scaler()
@@ -269,6 +280,64 @@ class ACDMMKTv3_2Trainer:
 
         return torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=lr_lambda)
 
+    def _get_stage1_beta_d(self, epoch: int, num_epochs: int) -> float:
+        """
+        Compute Stage-1 beta_d^(1) schedule: holds at beta_d_stage1 for beta_d_hold_epochs,
+        then cosine anneals to beta_d_stage1_min (when configured).
+        """
+        if self.beta_d_stage1_min is None:
+            return self.beta_d_stage1
+        if epoch < self.beta_d_hold_epochs:
+            return self.beta_d_stage1
+        rem_epochs = max(1, int(num_epochs) - self.beta_d_hold_epochs - 1)
+        progress = min(1.0, float(epoch - self.beta_d_hold_epochs) / float(rem_epochs))
+        cosine = 0.5 * (1.0 + np.cos(np.pi * progress))
+        return float(self.beta_d_stage1_min + (self.beta_d_stage1 - self.beta_d_stage1_min) * cosine)
+
+    def _apply_random_prefix_masking(self, batch: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
+        """
+        During training only, randomly truncate initial-window sequences (context_start == 0)
+        to L_eff ~ Uniform[random_prefix_min_len, valid_len] with probability random_prefix_prob
+        to match shorter test trajectory lengths (e.g., Eedi median 239 train vs 101/68 test).
+        Never mutates underlying dataset tensors.
+        """
+        if self.random_prefix_prob <= 0.0:
+            return batch
+        ctx_start = batch.get("context_start")
+        seq_mask = batch["seq_mask"]
+        loss_mask = batch["loss_mask"]
+        B, L = seq_mask.shape
+        device = seq_mask.device
+
+        if ctx_start is not None:
+            eligible = (ctx_start == 0).cpu().numpy()
+        else:
+            eligible = np.ones(B, dtype=bool)
+
+        if not eligible.any():
+            return batch
+
+        new_seq_mask = seq_mask.clone()
+        new_loss_mask = loss_mask.clone()
+        valid_lens = seq_mask.long().sum(dim=1).tolist()
+
+        for i in range(B):
+            if not eligible[i]:
+                continue
+            vlen = int(valid_lens[i])
+            if vlen <= self.random_prefix_min_len:
+                continue
+            if float(torch.rand(1).item()) < self.random_prefix_prob:
+                l_eff = int(torch.randint(self.random_prefix_min_len, vlen + 1, (1,)).item())
+                if l_eff < L:
+                    new_seq_mask[i, l_eff:] = False
+                    new_loss_mask[i, l_eff:] = False
+
+        out = dict(batch)
+        out["seq_mask"] = new_seq_mask
+        out["loss_mask"] = new_loss_mask
+        return out
+
     @torch.no_grad()
     def _compute_stage_diagnostics(self) -> Dict[str, float]:
         """Compute lightweight item-bank statistics for Tier-2 content preservation & residual shrinkage."""
@@ -294,10 +363,19 @@ class ACDMMKTv3_2Trainer:
             "eps_rare_abs_mean": float(eps_q[rare_m].abs().mean().item()) if rare_m.any() else 0.0,
             "rho_content_seen_mean": float(rho_all[seen_m].mean().item()) if seen_m.any() else 1.0,
         }
+        if getattr(self.model, "use_3pl_guessing", False) and "c_guess" in props:
+            cg = props["c_guess"].detach().float()
+            is_mcq = props.get("is_mcq")
+            if is_mcq is not None and (is_mcq > 0.5).any():
+                cg_m = cg[is_mcq > 0.5]
+            else:
+                cg_m = cg
+            diag["c_guess_mcq_mean"] = float(cg_m.mean().item()) if cg_m.numel() > 0 else 0.0
+            diag["c_guess_mcq_std"] = float(cg_m.std().item()) if cg_m.numel() > 1 else 0.0
         self.model.clear_item_bank_cache()
         return diag
 
-    def train_epoch(self, epoch: int, stage: int) -> Dict[str, float]:
+    def train_epoch(self, epoch: int, stage: int, beta_d_override: Optional[float] = None) -> Dict[str, float]:
         """Execute one training epoch for the active stage (1 or 2)."""
         self.model.train()
         self.model.clear_item_bank_cache()
@@ -319,6 +397,9 @@ class ACDMMKTv3_2Trainer:
                 if isinstance(v, torch.Tensor):
                     batch[k] = v.to(self.device, non_blocking=True)
 
+            if self.random_prefix_prob > 0.0:
+                batch = self._apply_random_prefix_masking(batch)
+
             targets = batch["r_seq"]
             loss_mask = batch["loss_mask"]
 
@@ -333,6 +414,7 @@ class ACDMMKTv3_2Trainer:
                         d_q_all=self.d_q,
                         q_seq=batch["q_seq"],
                         stage=stage,
+                        beta_d_override=beta_d_override,
                     )
                     loss = loss / self.grad_accum_steps
                 loss.backward()
@@ -360,6 +442,7 @@ class ACDMMKTv3_2Trainer:
                         d_q_all=self.d_q,
                         q_seq=batch["q_seq"],
                         stage=stage,
+                        beta_d_override=beta_d_override,
                     )
                     loss = loss / self.grad_accum_steps
 
@@ -393,6 +476,7 @@ class ACDMMKTv3_2Trainer:
                     d_q_all=self.d_q,
                     q_seq=batch["q_seq"],
                     stage=stage,
+                    beta_d_override=beta_d_override,
                 )
                 loss = loss / self.grad_accum_steps
                 loss.backward()
@@ -540,8 +624,9 @@ class ACDMMKTv3_2Trainer:
         for epoch in range(num_epochs):
             t_epoch_start = time.time()
             current_lr = self.optimizer.param_groups[0]["lr"]
+            beta_d_epoch = self._get_stage1_beta_d(epoch, num_epochs)
 
-            train_metrics = self.train_epoch(epoch, stage=1)
+            train_metrics = self.train_epoch(epoch, stage=1, beta_d_override=beta_d_epoch)
             val_metrics = self.evaluate(self.val_loader, desc="Val-S1")
             stage_diag = self._compute_stage_diagnostics()
 
