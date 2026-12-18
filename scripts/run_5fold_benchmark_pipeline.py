@@ -202,9 +202,16 @@ def inspect_completed_folds(dataset_key: str, model_name: str, folds: List[int],
 
 
 def _run_subprocess(cmd: List[str], logger: Any) -> int:
-    """Execute a subprocess streaming output live and return its exit code."""
-    logger.info(f"[EXEC] {' '.join(cmd)}")
-    proc = subprocess.run(cmd)
+    """Execute a subprocess with unbuffered Python output so logs stream live."""
+    run_cmd = list(cmd)
+    if run_cmd and run_cmd[0] == sys.executable and (len(run_cmd) < 2 or run_cmd[1] != "-u"):
+        run_cmd.insert(1, "-u")
+    env = os.environ.copy()
+    env["PYTHONUNBUFFERED"] = "1"
+    logger.info(f"[EXEC] {' '.join(run_cmd)}")
+    sys.stdout.flush()
+    sys.stderr.flush()
+    proc = subprocess.run(run_cmd, env=env)
     return int(proc.returncode)
 
 

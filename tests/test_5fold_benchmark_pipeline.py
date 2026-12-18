@@ -606,3 +606,26 @@ def test_benchmark_orchestrator_dry_run_and_colab_notebook_validity():
             ln for ln in src_lines if not ln.lstrip().startswith(("!", "%"))
         ]
         ast.parse("".join(clean_lines), filename=f"{nb_path}:code_cell_{idx + 1}")
+
+    # Verify Cells 6-11 stream subprocess output live into IPython stdout via run_live
+    cell1_src = "".join(code_cells[0].get("source", []))
+    assert "def run_live(" in cell1_src and "subprocess.Popen" in cell1_src
+    for cell_num in (6, 7, 8, 9, 10, 11):
+        c_src = "".join(code_cells[cell_num - 1].get("source", []))
+        assert "run_live(" in c_src, f"Code cell {cell_num} must use run_live() for Colab streaming logs"
+    for cell_num in (9, 10):
+        c_src = "".join(code_cells[cell_num - 1].get("source", []))
+        assert "subprocess.run(" not in c_src, f"Code cell {cell_num} must not use bare subprocess.run()"
+
+    # Smoke-execute run_live extracted from Cell 1 against an unbuffered Python print
+    import io
+    from contextlib import redirect_stdout
+
+    ns: dict = {}
+    exec("import datetime, os, subprocess, sys, time\n" + cell1_src.split("if torch.cuda.is_available():")[0], ns)
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        ns["run_live"]([sys.executable, "-c", "print('stream_ok_line_1'); print('stream_ok_line_2')"], title="SmokeLive")
+    streamed = buf.getvalue()
+    assert "stream_ok_line_1" in streamed and "stream_ok_line_2" in streamed
+    assert "[DONE]" in streamed
