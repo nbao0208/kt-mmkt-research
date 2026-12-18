@@ -108,8 +108,8 @@ class ACDMMKTv3_2Trainer:
             stage2_freeze_sub1: Whether to also freeze Subsystem 1 in Stage 2 (default: False).
             logger: Optional logger instance.
         """
-        if d_q is None:
-            raise ValueError("ACDMMKTv3_2Trainer requires fold-specific CTT tensor d_q for L_D^(CTT-IW).")
+        if d_q is None and float(beta_d_stage1) > 0.0:
+            raise ValueError("ACDMMKTv3_2Trainer requires fold-specific CTT tensor d_q when beta_d_stage1 > 0.")
 
         if device is None:
             if "PJRT_DEVICE" in os.environ and os.environ.get("PJRT_DEVICE") == "TPU" or "TPU_NAME" in os.environ:
@@ -167,7 +167,10 @@ class ACDMMKTv3_2Trainer:
                 device=self.device,
             )
 
-        self.d_q = d_q.to(self.device)
+        if d_q is not None:
+            self.d_q = d_q.to(self.device)
+        else:
+            self.d_q = torch.zeros(self.model.num_questions, dtype=torch.float32, device=self.device)
         self.stage1_lr = float(stage1_lr)
         self.stage2_lr = float(stage2_lr)
         self.weight_decay = float(weight_decay)
@@ -813,8 +816,13 @@ class ACDMMKTv3_2Trainer:
         )
 
         t0 = time.time()
+        effective_s2_epochs = (
+            0
+            if (stage2_epochs <= 0 or not getattr(self.model, "use_lltm_r_residual", True))
+            else int(stage2_epochs)
+        )
         s1_res = self.train_stage1(num_epochs=stage1_epochs)
-        s2_res = self.train_stage2(num_epochs=stage2_epochs)
+        s2_res = self.train_stage2(num_epochs=effective_s2_epochs)
         total_time_mins = (time.time() - t0) / 60.0
 
         stage1_test_metrics: Dict[str, float] = {}
@@ -823,25 +831,37 @@ class ACDMMKTv3_2Trainer:
         best_stage1_path = os.path.join(self.save_dir, "best_stage1_model.pt")
         best_model_path = os.path.join(self.save_dir, "best_model.pt")
 
-        if self.test_loader is not None and os.path.exists(best_stage1_path):
-            self.logger.info("Evaluating best Stage-1 checkpoint on Test set...")
-            ckpt1 = torch.load(best_stage1_path, map_location=self.device, weights_only=False)
-            self.model.load_state_dict(ckpt1["model_state_dict"])
-            stage1_test_metrics = self.evaluate(self.test_loader, desc="Test-S1")
-            self.logger.info(
-                f"Stage-1 Test Evaluation: AUC = {stage1_test_metrics.get('auc', 0.0):.4f}, "
-                f"Acc = {stage1_test_metrics.get('acc', 0.0):.4f}"
-            )
+        if s2_res.get("skipped", False):
+            if self.test_loader is not None and os.path.exists(best_model_path):
+                self.logger.info("Evaluating Stage-1-only best checkpoint on Test set (Stage 2 skipped)...")
+                ckpt = torch.load(best_model_path, map_location=self.device, weights_only=False)
+                self.model.load_state_dict(ckpt["model_state_dict"])
+                test_metrics = self.evaluate(self.test_loader, desc="Test-S1")
+                stage1_test_metrics = dict(test_metrics)
+                self.logger.info(
+                    f"Final Test Evaluation: AUC = {test_metrics.get('auc', 0.0):.4f}, "
+                    f"Acc = {test_metrics.get('acc', 0.0):.4f}"
+                )
+        else:
+            if self.test_loader is not None and os.path.exists(best_stage1_path):
+                self.logger.info("Evaluating best Stage-1 checkpoint on Test set...")
+                ckpt1 = torch.load(best_stage1_path, map_location=self.device, weights_only=False)
+                self.model.load_state_dict(ckpt1["model_state_dict"])
+                stage1_test_metrics = self.evaluate(self.test_loader, desc="Test-S1")
+                self.logger.info(
+                    f"Stage-1 Test Evaluation: AUC = {stage1_test_metrics.get('auc', 0.0):.4f}, "
+                    f"Acc = {stage1_test_metrics.get('acc', 0.0):.4f}"
+                )
 
-        if self.test_loader is not None and os.path.exists(best_model_path):
-            self.logger.info("Evaluating final Stage-2 best checkpoint on Test set...")
-            ckpt2 = torch.load(best_model_path, map_location=self.device, weights_only=False)
-            self.model.load_state_dict(ckpt2["model_state_dict"])
-            test_metrics = self.evaluate(self.test_loader, desc="Test-S2")
-            self.logger.info(
-                f"Final Stage-2 Test Evaluation: AUC = {test_metrics.get('auc', 0.0):.4f}, "
-                f"Acc = {test_metrics.get('acc', 0.0):.4f}"
-            )
+            if self.test_loader is not None and os.path.exists(best_model_path):
+                self.logger.info("Evaluating final Stage-2 best checkpoint on Test set...")
+                ckpt2 = torch.load(best_model_path, map_location=self.device, weights_only=False)
+                self.model.load_state_dict(ckpt2["model_state_dict"])
+                test_metrics = self.evaluate(self.test_loader, desc="Test-S2")
+                self.logger.info(
+                    f"Final Stage-2 Test Evaluation: AUC = {test_metrics.get('auc', 0.0):.4f}, "
+                    f"Acc = {test_metrics.get('acc', 0.0):.4f}"
+                )
 
         return {
             "stage1": s1_res,

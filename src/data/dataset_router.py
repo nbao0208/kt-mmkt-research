@@ -12,8 +12,19 @@ from typing import Any, Dict, Optional, Tuple
 import torch
 from torch.utils.data import DataLoader
 
+from src.data.assistments_dataset import (
+    get_assistments_dataloaders,
+    load_assistments_static_item_bank,
+)
 from src.data.eedi_dataset import get_eedi_dataloaders, load_eedi_static_item_bank
 from src.data.xes3g5m_dataset import get_xes3g5m_dataloaders, load_static_item_bank_optimized
+
+
+ASSISTMENTS_DISPLAY_NAMES = {
+    "assist2009": "ASSISTments 2009",
+    "assist2012": "ASSISTments 2012",
+    "assist2017": "ASSISTments 2017 Challenge",
+}
 
 
 def resolve_dataset_key(
@@ -22,7 +33,8 @@ def resolve_dataset_key(
     data_dir: Optional[str] = None,
 ) -> str:
     """
-    Determine canonical dataset key ('eedi' or 'xes3g5m') from CLI flag, dataset config, or path.
+    Determine canonical dataset key ('xes3g5m', 'eedi', 'assist2009', 'assist2012', or 'assist2017')
+    from CLI flag, dataset config, or path.
     """
     if dataset_arg:
         arg_low = dataset_arg.strip().lower()
@@ -30,18 +42,44 @@ def resolve_dataset_key(
             return "eedi"
         if arg_low.startswith("xes"):
             return "xes3g5m"
+        if "2009" in arg_low or arg_low == "assist09":
+            return "assist2009"
+        if "2012" in arg_low or arg_low == "assist12":
+            return "assist2012"
+        if "2017" in arg_low or arg_low == "assist17":
+            return "assist2017"
         raise ValueError(f"Unsupported dataset identifier: {dataset_arg}")
 
     if dataset_cfg:
         name = str(dataset_cfg.get("dataset_name", "")).strip().lower()
         if name.startswith("eedi"):
             return "eedi"
+        if "2009" in name:
+            return "assist2009"
+        if "2012" in name:
+            return "assist2012"
+        if "2017" in name:
+            return "assist2017"
         cfg_dir = str(dataset_cfg.get("data_dir", "")).strip().lower()
         if "eedi" in cfg_dir:
             return "eedi"
+        if "assist2009" in cfg_dir or "assistments2009" in cfg_dir:
+            return "assist2009"
+        if "assist2012" in cfg_dir or "assistments2012" in cfg_dir:
+            return "assist2012"
+        if "assist2017" in cfg_dir or "assistments2017" in cfg_dir:
+            return "assist2017"
 
-    if data_dir and "eedi" in str(data_dir).strip().lower():
-        return "eedi"
+    if data_dir:
+        d_low = str(data_dir).strip().lower()
+        if "eedi" in d_low:
+            return "eedi"
+        if "assist2009" in d_low or "assistments2009" in d_low:
+            return "assist2009"
+        if "assist2012" in d_low or "assistments2012" in d_low:
+            return "assist2012"
+        if "assist2017" in d_low or "assistments2017" in d_low:
+            return "assist2017"
 
     return "xes3g5m"
 
@@ -60,7 +98,14 @@ def resolve_dataset_paths(
     Organizes outputs under outputs/{checkpoints,reports,logs}/<model_family>/<dataset_key>/.
     """
     is_eedi = dataset_key == "eedi"
-    default_data_dir = "data/processed/Eedi" if is_eedi else "data/processed/XES3G5M"
+    is_assist = dataset_key in ASSISTMENTS_DISPLAY_NAMES
+    if is_eedi:
+        default_data_dir = "data/processed/Eedi"
+    elif is_assist:
+        default_data_dir = f"data/processed/{dataset_key}/acd_v3"
+    else:
+        default_data_dir = "data/processed/XES3G5M"
+
     data_dir = (
         (dataset_cfg or {}).get("data_dir")
         or (train_cfg or {}).get("data_dir")
@@ -87,7 +132,12 @@ def resolve_dataset_paths(
     else:
         resolved_log = (train_cfg or {}).get("log_dir") or default_log
 
-    display_name = "Eedi NeurIPS 2020 (Task 3 & 4)" if is_eedi else "XES3G5M"
+    if is_eedi:
+        display_name = "Eedi NeurIPS 2020 (Task 3 & 4)"
+    elif is_assist:
+        display_name = ASSISTMENTS_DISPLAY_NAMES[dataset_key]
+    else:
+        display_name = "XES3G5M"
     return {
         "dataset_key": dataset_key,
         "display_name": display_name,
@@ -106,6 +156,8 @@ def load_static_item_bank_for_dataset(
     """Load Tier 1 static item bank using the dataset-appropriate loader."""
     if dataset_key == "eedi":
         return load_eedi_static_item_bank(data_dir, model_type=model_type)
+    if dataset_key in ASSISTMENTS_DISPLAY_NAMES:
+        return load_assistments_static_item_bank(data_dir, model_type=model_type)
     return load_static_item_bank_optimized(data_dir, model_type=model_type)
 
 
@@ -121,7 +173,7 @@ def get_dataloaders_for_dataset(
     num_workers: int = 0,
     test_split: str = "unified",
 ) -> Tuple[DataLoader, DataLoader, DataLoader, Dict[str, Any]]:
-    """Construct Train, Validation, and Test DataLoaders for either XES3G5M or Eedi."""
+    """Construct Train, Validation, and Test DataLoaders for any supported dataset."""
     if dataset_key == "eedi":
         return get_eedi_dataloaders(
             data_dir=data_dir,
@@ -133,6 +185,15 @@ def get_dataloaders_for_dataset(
             test_stride=test_stride,
             num_workers=num_workers,
             test_split=test_split,
+        )
+    if dataset_key in ASSISTMENTS_DISPLAY_NAMES:
+        return get_assistments_dataloaders(
+            data_dir=data_dir,
+            val_fold=val_fold,
+            model_type=model_type,
+            batch_size=batch_size,
+            test_batch_size=test_batch_size,
+            num_workers=num_workers,
         )
     return get_xes3g5m_dataloaders(
         data_dir=data_dir,

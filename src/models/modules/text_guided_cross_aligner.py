@@ -255,10 +255,9 @@ class TextGuidedCrossAligner(nn.Module):
         return_cross_weights: bool = False,
     ) -> Dict[str, Any]:
         """Forward pass for Subsystem 1."""
-        M = E_txt_q.size(0)
-        device = E_txt_q.device
-
         if not self.use_multimodal:
+            M = c_C.size(0)
+            device = c_C.device
             zeros_vec = torch.zeros((M, self.d_model), device=device, dtype=torch.float32)
             zeros_bar = torch.zeros((M, 1), device=device, dtype=torch.float32)
             len_q = E_txt_q.size(1) if E_txt_q is not None else 128
@@ -274,6 +273,9 @@ class TextGuidedCrossAligner(nn.Module):
                 "u_txt_q": zeros_vec,
                 "u_cross_q": zeros_vec,
             }
+
+        M = E_txt_q.size(0)
+        device = E_txt_q.device
 
         scale_txt = 1.0 / (self.d_model ** 0.5)
         m_img_q = modality_masks[:, 0:1].float()

@@ -7,12 +7,13 @@ CLIP ViT-B/16 feature extraction (14x14 -> 2x2 average pooled 7x7 spatial patche
 for ACD-MMKTv3 and masked/CLS pooled vectors for MG-MMKT/v2).
 """
 
+import math
 from typing import Dict, List, Optional, Tuple, Union
 import numpy as np
 from PIL import Image
 import torch
 import torch.nn.functional as F
-from transformers import CLIPImageProcessor, CLIPVisionModel
+from transformers import AutoImageProcessor, CLIPImageProcessor, CLIPVisionModel, SiglipVisionModel
 
 
 def letterbox_image_and_mask(
@@ -89,7 +90,9 @@ def letterbox_image_and_mask(
 
 class FrozenVisionEncoder:
     """
-    Frozen CLIP ViT-B/16 encoder producing 7x7 spatial patch matrices and global vectors.
+    Frozen Vision backbone (CLIP ViT-B/16 or SigLIP Base-224) producing configurable
+    spatial patch grids (7x7 = 49 pooled patches or 14x14 = 196 native patches)
+    along with global summary vectors.
     """
 
     def __init__(
@@ -99,14 +102,15 @@ class FrozenVisionEncoder:
         local_files_only: bool = True,
     ):
         """
-        Initialize frozen CLIP Vision backbone and image processor.
+        Initialize frozen CLIP or SigLIP Vision backbone and image processor.
 
         Args:
-            model_name: Pretrained CLIP Vision model identifier or local path.
+            model_name: Pretrained CLIP/SigLIP Vision model identifier or local path.
             device: Compute device; auto-selected if None.
             local_files_only: Prefer local HF cache before remote download.
         """
         self.model_name = model_name
+        self.is_siglip = "siglip" in model_name.lower()
         if device is None:
             if torch.backends.mps.is_available():
                 self.device = torch.device("mps")
@@ -117,16 +121,18 @@ class FrozenVisionEncoder:
         else:
             self.device = device
 
+        proc_cls = AutoImageProcessor if self.is_siglip else CLIPImageProcessor
+        mdl_cls = SiglipVisionModel if self.is_siglip else CLIPVisionModel
         try:
-            self.processor = CLIPImageProcessor.from_pretrained(
+            self.processor = proc_cls.from_pretrained(
                 model_name, local_files_only=local_files_only
             )
-            self.model = CLIPVisionModel.from_pretrained(
+            self.model = mdl_cls.from_pretrained(
                 model_name, local_files_only=local_files_only
             )
         except Exception:
-            self.processor = CLIPImageProcessor.from_pretrained(model_name)
-            self.model = CLIPVisionModel.from_pretrained(model_name)
+            self.processor = proc_cls.from_pretrained(model_name)
+            self.model = mdl_cls.from_pretrained(model_name)
 
         self.model = self.model.to(self.device).eval()
         for param in self.model.parameters():
@@ -137,24 +143,28 @@ class FrozenVisionEncoder:
         images: List[Image.Image],
         patch_valid_masks: Optional[torch.Tensor] = None,
         batch_size: int = 64,
+        grid_size: int = 7,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """
-        Extract 7x7 spatial patch matrices and global pooled vectors from 224x224 RGB images.
+        Extract spatial patch matrices (grid_size x grid_size) and global pooled
+        vectors from 224x224 RGB images.
 
         Args:
             images: List of N PIL RGB images (already letterboxed to 224x224).
-            patch_valid_masks: Optional [N, 49] bool masks for masked spatial pooling.
+            patch_valid_masks: Optional [N, grid_size*grid_size] bool masks for masked pooling.
             batch_size: Mini-batch size.
+            grid_size: Output spatial grid edge count (7 -> 49 patches, 14 -> 196 native patches).
 
         Returns:
             Tuple of:
-            - patch_features: [N, 49, 768] float16 spatial grid features (row-major 7x7).
-            - cls_features: [N, 768] float16 global [CLS] representations.
-            - masked_patch_pooled: [N, 768] float16 mean across valid 7x7 spatial patches.
+            - patch_features: [N, grid_size*grid_size, hidden_dim] float16 spatial grid features.
+            - cls_features: [N, hidden_dim] float16 global [CLS] or SigLIP pooled representations.
+            - masked_patch_pooled: [N, hidden_dim] float16 mean across valid spatial patches.
         """
         num_imgs = len(images)
+        num_patches = int(grid_size) * int(grid_size)
         hidden_dim = int(self.model.config.hidden_size)
-        patch_features = torch.zeros((num_imgs, 49, hidden_dim), dtype=torch.float16)
+        patch_features = torch.zeros((num_imgs, num_patches, hidden_dim), dtype=torch.float16)
         cls_features = torch.zeros((num_imgs, hidden_dim), dtype=torch.float16)
         masked_patch_pooled = torch.zeros((num_imgs, hidden_dim), dtype=torch.float16)
 
@@ -165,19 +175,29 @@ class FrozenVisionEncoder:
                 pixel_values = pixel_inputs["pixel_values"].to(self.device)
 
                 out = self.model(pixel_values=pixel_values)
-                last_hidden = out.last_hidden_state  # [B, 197, 768]
-                cls_tokens = last_hidden[:, 0, :]    # [B, 768]
-                raw_patches = last_hidden[:, 1:, :]  # [B, 196, 768]
+                last_hidden = out.last_hidden_state
+                if self.is_siglip:
+                    # SiglipVisionModel emits [B, 196, H] spatial patches without a [CLS] prefix token
+                    raw_patches = last_hidden
+                    pool_out = getattr(out, "pooler_output", None)
+                    cls_tokens = pool_out if pool_out is not None else raw_patches.mean(dim=1)
+                else:
+                    cls_tokens = last_hidden[:, 0, :]    # [B, H]
+                    raw_patches = last_hidden[:, 1:, :]  # [B, 196, H]
 
                 b_dim = raw_patches.size(0)
-                # Row-major 14x14 -> 2x2 spatial pooling -> row-major 7x7 (idx = 7*r + c)
-                p_grid = raw_patches.view(b_dim, 14, 14, hidden_dim).permute(0, 3, 1, 2)
-                p_pooled = (
-                    F.adaptive_avg_pool2d(p_grid, (7, 7))
-                    .permute(0, 2, 3, 1)
-                    .contiguous()
-                    .view(b_dim, 49, hidden_dim)
-                )
+                native_grid = int(math.isqrt(raw_patches.size(1)))
+                if native_grid == int(grid_size):
+                    p_pooled = raw_patches.contiguous()
+                else:
+                    # Row-major native_grid -> adaptive spatial pooling -> row-major grid_size
+                    p_grid = raw_patches.view(b_dim, native_grid, native_grid, hidden_dim).permute(0, 3, 1, 2)
+                    p_pooled = (
+                        F.adaptive_avg_pool2d(p_grid, (int(grid_size), int(grid_size)))
+                        .permute(0, 2, 3, 1)
+                        .contiguous()
+                        .view(b_dim, num_patches, hidden_dim)
+                    )
 
                 end = start + b_dim
                 patch_features[start:end] = p_pooled.cpu().to(torch.float16)

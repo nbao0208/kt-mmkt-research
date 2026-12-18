@@ -124,19 +124,39 @@ class ACDMMKTv3_2(nn.Module):
         self.query_decoupled = True
         self.unanchored_concept = False
 
-        # Register Static Item Bank tensors as non-persistent buffers
-        self.register_buffer("acd_E_txt_q", static_item_bank["acd_E_txt_q"].half(), persistent=False)
-        self.register_buffer("acd_mask_txt_q", static_item_bank["acd_mask_txt_q"].bool(), persistent=False)
-        self.register_buffer("acd_E_img_q", static_item_bank["acd_E_img_q"].half(), persistent=False)
-        self.register_buffer("acd_E_txt_s", static_item_bank["acd_E_txt_s"].half(), persistent=False)
-        self.register_buffer("acd_mask_txt_s", static_item_bank["acd_mask_txt_s"].bool(), persistent=False)
-        self.register_buffer("acd_E_img_s", static_item_bank["acd_E_img_s"].half(), persistent=False)
-        self.register_buffer("acd_kc_init_emb", static_item_bank["acd_kc_init_emb"].float(), persistent=False)
+        # Register structural metadata unconditionally; allocate heavy multimodal token/patch tensors only when enabled
         self.register_buffer("bank_modality_masks", static_item_bank["modality_masks"].float(), persistent=False)
         self.register_buffer("bank_leaf_kcs", static_item_bank["question_leaf_kcs"].long(), persistent=False)
         self.register_buffer("bank_kc_mask", static_item_bank["question_kc_mask"].bool(), persistent=False)
         self.num_questions = int(self.bank_modality_masks.size(0))
-        self.num_kcs = int(self.acd_kc_init_emb.size(0))
+
+        if self.use_multimodal:
+            self.register_buffer("acd_E_txt_q", static_item_bank["acd_E_txt_q"].half(), persistent=False)
+            self.register_buffer("acd_mask_txt_q", static_item_bank["acd_mask_txt_q"].bool(), persistent=False)
+            self.register_buffer("acd_E_img_q", static_item_bank["acd_E_img_q"].half(), persistent=False)
+            self.register_buffer("acd_E_txt_s", static_item_bank["acd_E_txt_s"].half(), persistent=False)
+            self.register_buffer("acd_mask_txt_s", static_item_bank["acd_mask_txt_s"].bool(), persistent=False)
+            self.register_buffer("acd_E_img_s", static_item_bank["acd_E_img_s"].half(), persistent=False)
+            self.register_buffer("acd_kc_init_emb", static_item_bank["acd_kc_init_emb"].float(), persistent=False)
+            self.num_kcs = int(self.acd_kc_init_emb.size(0))
+        else:
+            self.acd_E_txt_q = None
+            self.acd_mask_txt_q = None
+            self.acd_E_img_q = None
+            self.acd_E_txt_s = None
+            self.acd_mask_txt_s = None
+            self.acd_E_img_s = None
+            if "acd_kc_init_emb" in static_item_bank and static_item_bank["acd_kc_init_emb"] is not None:
+                self.register_buffer("acd_kc_init_emb", static_item_bank["acd_kc_init_emb"].float(), persistent=False)
+                self.num_kcs = int(self.acd_kc_init_emb.size(0))
+            else:
+                self.acd_kc_init_emb = None
+                if "num_kcs" in static_item_bank and static_item_bank["num_kcs"] is not None:
+                    self.num_kcs = int(static_item_bank["num_kcs"])
+                elif self.bank_kc_mask.any():
+                    self.num_kcs = int(self.bank_leaf_kcs[self.bank_kc_mask].max().item()) + 1
+                else:
+                    self.num_kcs = int(self.bank_leaf_kcs.max().item()) + 1
 
         self.register_buffer(
             "bank_static_ctx",
@@ -147,7 +167,7 @@ class ACDMMKTv3_2(nn.Module):
             persistent=False,
         )
 
-        num_patches = int(self.acd_E_img_q.size(1)) if self.acd_E_img_q.ndim >= 2 else 49
+        num_patches = int(self.acd_E_img_q.size(1)) if (self.acd_E_img_q is not None and self.acd_E_img_q.ndim >= 2) else 49
         if "M_patch_q" in static_item_bank and static_item_bank["M_patch_q"] is not None:
             self.register_buffer("bank_M_patch_q", static_item_bank["M_patch_q"].float(), persistent=False)
         else:
@@ -355,14 +375,14 @@ class ACDMMKTv3_2(nn.Module):
             leaf_kc_mask=leaf_kc_mask,
         )
 
-        E_txt_q = self.acd_E_txt_q[q_ids]
-        mask_txt_q = self.acd_mask_txt_q[q_ids]
-        E_img_q = self.acd_E_img_q[q_ids] if self.use_visual else None
-        M_patch_q = self.bank_M_patch_q[q_ids] if self.use_visual else None
+        E_txt_q = self.acd_E_txt_q[q_ids] if (self.use_multimodal and self.acd_E_txt_q is not None) else None
+        mask_txt_q = self.acd_mask_txt_q[q_ids] if (self.use_multimodal and self.acd_mask_txt_q is not None) else None
+        E_img_q = self.acd_E_img_q[q_ids] if (self.use_multimodal and self.use_visual and self.acd_E_img_q is not None) else None
+        M_patch_q = self.bank_M_patch_q[q_ids] if (self.use_multimodal and self.use_visual) else None
 
-        E_txt_s = self.acd_E_txt_s[q_ids] if self.use_solution else None
-        mask_txt_s = self.acd_mask_txt_s[q_ids] if self.use_solution else None
-        E_img_s = self.acd_E_img_s[q_ids] if (self.use_solution and self.use_visual) else None
+        E_txt_s = self.acd_E_txt_s[q_ids] if (self.use_multimodal and self.use_solution and self.acd_E_txt_s is not None) else None
+        mask_txt_s = self.acd_mask_txt_s[q_ids] if (self.use_multimodal and self.use_solution and self.acd_mask_txt_s is not None) else None
+        E_img_s = self.acd_E_img_s[q_ids] if (self.use_multimodal and self.use_solution and self.use_visual and self.acd_E_img_s is not None) else None
         static_ctx = self.bank_static_ctx[q_ids]
 
         # 2. Subsystem 1: Text-Guided Cross-Modal Alignment & Cognitive Gating

@@ -60,6 +60,12 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Optional directory containing v3.2+ optimization checkpoints (e.g. outputs/checkpoints/acd_mmkt_v3_2_plus_opt).",
     )
+    parser.add_argument(
+        "--opt-exp-ids",
+        type=str,
+        default=None,
+        help="Optional comma-separated experiment IDs inside --opt-dir for targeted local auditing.",
+    )
     return parser.parse_args()
 
 
@@ -67,6 +73,11 @@ def main() -> None:
     """Execute local post-hoc validation checks and write JSON + Markdown artifacts."""
     args = parse_args()
     datasets = ["eedi", "xes3g5m"] if args.dataset == "both" else [args.dataset]
+    opt_exp_ids = (
+        [x.strip() for x in args.opt_exp_ids.split(",") if x.strip()]
+        if args.opt_exp_ids
+        else None
+    )
     os.makedirs(args.out_dir, exist_ok=True)
 
     all_results = {}
@@ -76,6 +87,7 @@ def main() -> None:
             device_str=args.device,
             n_bootstrap=args.n_bootstrap,
             opt_dir=args.opt_dir,
+            opt_exp_ids=opt_exp_ids,
         )
         all_results[ds] = res
         per_ds_path = os.path.join(args.out_dir, f"local_validation_v3_2_{ds}.json")

@@ -27,18 +27,28 @@ import sys
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from src.data.dataset_router import resolve_dataset_key, resolve_dataset_paths
+from src.models.baselines.pykt_models import SUPPORTED_PYKT_MODELS
 from src.utils.config import load_yaml_config
 from src.utils.logger import get_logger
 
 
+DATASET_PYKT_CFG_MAP = {
+    "xes3g5m": "configs/dataset/xes3g5m_pykt.yaml",
+    "eedi": "configs/dataset/eedi_pykt.yaml",
+    "assist2009": "configs/dataset/assist2009_pykt.yaml",
+    "assist2012": "configs/dataset/assist2012_pykt.yaml",
+    "assist2017": "configs/dataset/assist2017_pykt.yaml",
+}
+
+
 def parse_args():
-    parser = argparse.ArgumentParser(description="Master runner for pyKT baselines.")
+    parser = argparse.ArgumentParser(description="Master runner for all 8 official pyKT baselines.")
     parser.add_argument(
         "--dataset",
         type=str,
         default=None,
-        choices=["xes3g5m", "eedi"],
-        help="Target dataset shortcut ('xes3g5m' or 'eedi').",
+        choices=["xes3g5m", "eedi", "assist2009", "assist2012", "assist2017"],
+        help="Target dataset shortcut.",
     )
     parser.add_argument(
         "--test_split",
@@ -54,96 +64,36 @@ def parse_args():
         action="store_true",
         help="When running on Eedi, evaluate all 3 splits (unified, public, private).",
     )
-    parser.add_argument(
-        "--dataset_config",
-        type=str,
-        default=None,
-        help="Path to pyKT dataset YAML config.",
-    )
-    parser.add_argument(
-        "--train_config",
-        type=str,
-        default=None,
-        help="Path to pyKT train YAML config.",
-    )
+    parser.add_argument("--dataset_config", type=str, default=None, help="Path to pyKT dataset YAML config.")
+    parser.add_argument("--train_config", type=str, default=None, help="Path to pyKT train YAML config.")
     parser.add_argument(
         "--model",
         type=str,
         default="all",
-        choices=["dkt", "dkvmn", "sakt", "all"],
-        help="Model family to run ('dkt', 'dkvmn', 'sakt', or 'all').",
+        choices=list(SUPPORTED_PYKT_MODELS) + ["all"],
+        help="Model family to run or 'all'.",
     )
-    parser.add_argument(
-        "--epochs",
-        type=int,
-        default=None,
-        help="Maximum epochs per fold (default: None -> follows config YAML).",
-    )
-    parser.add_argument(
-        "--patience",
-        type=int,
-        default=None,
-        help="Early stopping patience (default: None -> follows config YAML).",
-    )
-    parser.add_argument(
-        "--batch_size",
-        type=int,
-        default=None,
-        help="Training batch size (default: None -> follows config YAML).",
-    )
-    parser.add_argument(
-        "--lr",
-        type=float,
-        default=None,
-        help="Learning rate (default: None -> follows config YAML).",
-    )
-    parser.add_argument(
-        "--seed",
-        type=int,
-        default=None,
-        help="Random seed (default: None -> follows config YAML).",
-    )
-    parser.add_argument(
-        "--folds",
-        type=int,
-        nargs="+",
-        default=[0, 1, 2, 3, 4],
-        help="Specific cross-validation folds to execute (default: 0 1 2 3 4).",
-    )
-    parser.add_argument(
-        "--device",
-        type=str,
-        default="auto",
-        help="Execution device ('auto', 'cuda', 'mps', 'cpu', or explicit 'cuda:0', 'cuda:1').",
-    )
-    parser.add_argument(
-        "--dual-gpu",
-        action="store_true",
-        help="Enable Dual-GPU scheduling (Worker 0: cuda:0 on folds [0,1,2] + Worker 1: cuda:1 on folds [3,4]).",
-    )
-    parser.add_argument(
-        "--worker-only",
-        action="store_true",
-        help="Internal flag: worker only executes assigned folds without running evaluation.",
-    )
-    parser.add_argument(
-        "--skip_train",
-        action="store_true",
-        help="Skip training and directly run evaluation on existing checkpoints.",
-    )
-    parser.add_argument(
-        "--reuse_preds",
-        action="store_true",
-        help="Reuse existing test_preds*.npy in checkpoint dirs if available during evaluation.",
-    )
+    parser.add_argument("--epochs", type=int, default=None, help="Maximum epochs per fold.")
+    parser.add_argument("--patience", type=int, default=None, help="Early stopping patience.")
+    parser.add_argument("--batch_size", type=int, default=None, help="Training batch size.")
+    parser.add_argument("--lr", type=float, default=None, help="Learning rate.")
+    parser.add_argument("--seed", type=int, default=None, help="Random seed.")
+    parser.add_argument("--folds", type=int, nargs="+", default=[0, 1, 2, 3, 4], help="Folds to execute.")
+    parser.add_argument("--device", type=str, default="auto", help="Execution device.")
+    parser.add_argument("--dual-gpu", action="store_true", help="Enable Dual-GPU scheduling.")
+    parser.add_argument("--worker-only", action="store_true", help="Internal dual-GPU worker flag.")
+    parser.add_argument("--skip_train", action="store_true", help="Skip training and evaluate checkpoints.")
+    parser.add_argument("--reuse_preds", action="store_true", help="Reuse existing test_preds*.npy if available.")
+    parser.add_argument("--force", action="store_true", help="Force retraining and recomputation.")
+    parser.add_argument("--drive-backup-dir", type=str, default=None, help="Optional Google Drive backup root.")
     return parser.parse_args()
 
 
 def main():
     args = parse_args()
 
-    dataset_config_path = args.dataset_config or (
-        "configs/dataset/eedi_pykt.yaml" if args.dataset == "eedi" else "configs/dataset/xes3g5m_pykt.yaml"
+    dataset_config_path = args.dataset_config or DATASET_PYKT_CFG_MAP.get(
+        args.dataset or "xes3g5m", "configs/dataset/xes3g5m_pykt.yaml"
     )
     dataset_cfg = load_yaml_config(dataset_config_path) if os.path.exists(dataset_config_path) else {}
     dataset_key = resolve_dataset_key(dataset_cfg=dataset_cfg, dataset_arg=args.dataset)
@@ -161,11 +111,11 @@ def main():
         model_family="pykt_baselines",
     )
 
-    log_dir = paths["log_dir"]
+    log_dir = f"outputs/logs/pykt_baselines/{dataset_key}"
     os.makedirs(log_dir, exist_ok=True)
     logger = get_logger("Run5FoldPyKT", log_file=os.path.join(log_dir, "run_5fold_pykt.log"))
 
-    models_to_run = ["dkt", "dkvmn", "sakt"] if args.model == "all" else [args.model]
+    models_to_run = list(SUPPORTED_PYKT_MODELS) if args.model == "all" else [args.model]
     logger.info(
         f"Dataset: {paths['display_name']} (key={dataset_key}) | "
         f"Target pyKT baseline models: {models_to_run} | Folds: {args.folds}"
@@ -264,6 +214,10 @@ def main():
                         cmd.extend(["--lr", str(args.lr)])
                     if args.seed is not None:
                         cmd.extend(["--seed", str(args.seed)])
+                    if args.force:
+                        cmd.append("--force")
+                    if args.drive_backup_dir:
+                        cmd.extend(["--drive-backup-dir", args.drive_backup_dir])
 
                     logger.info(f"Running command: {' '.join(cmd)}")
                     res = subprocess.run(cmd)
@@ -295,8 +249,12 @@ def main():
             ]
             + shared_cfg_flags
         )
-        if args.reuse_preds:
+        if args.reuse_preds and not args.force:
             eval_cmd.append("--reuse_preds")
+        if args.force:
+            eval_cmd.append("--recompute")
+        if args.drive_backup_dir:
+            eval_cmd.extend(["--drive-backup-dir", args.drive_backup_dir])
         logger.info(f"Running evaluation command: {' '.join(eval_cmd)}")
         res = subprocess.run(eval_cmd)
         if res.returncode != 0:

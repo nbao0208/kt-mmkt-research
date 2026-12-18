@@ -1,32 +1,37 @@
 """
-Question-Level Late Fusion Evaluator and Multimodal Benchmark Suite for pyKT Baselines.
+Question-Level Anti-Leakage Evaluator and Unified Benchmark Suite for all 8 pyKT Baselines
+(DKT, DKVMN, SAKT, DeepIRT, AKT, simpleKT, QIKT, SAINT) across all 5 Datasets
+(XES3G5M, Eedi, ASSISTments 2009, ASSISTments 2012, ASSISTments 2017Chall).
 
-Adheres strictly to the pyKT question-level evaluation protocol on XES3G5M:
+Enforces:
 1. Anti-leakage inference on multi-concept questions (is_repeat == 1).
-2. Late Mean Fusion: p_hat(u, t) = mean_{c in Q(u, t)} p_hat(u, t, c).
-3. 1-to-1 alignment with the exactly 1,099,197 evaluated test interactions of MMKT models.
-4. Comprehensive global, 5-fold ensemble, multimodal stratified, and paired statistical testing.
+2. Late Mean Fusion for KC-level models: p_hat(u, t) = mean_{c in Q(u, t)} p_hat(u, t, c).
+3. Direct question-level inference for QIKT (QueBaseModel).
+4. 1-to-1 alignment with ACD-MMKTv3.2 evaluated test interactions on every dataset.
+5. Comprehensive global calibration (AUC, ACC, RMSE, LogLoss, Brier, ECE, Macro-AUC),
+   stratified breakdowns, and paired statistical tests across 5 folds.
 """
 
+from collections import defaultdict
 import os
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+
 import numpy as np
 import scipy.stats as stats
 import torch
 import torch.nn as nn
-from sklearn.metrics import roc_auc_score, accuracy_score
 
-from src.models.baselines.pykt_models import init_pykt_baseline, sync_pykt_device
-from src.data.pykt_dataset import load_test_grouped_data, load_stratification_metadata
-from src.evaluation.metrics import calculate_metrics, multimodal_stratified_evaluation
+from src.data.pykt_dataset import load_stratification_metadata, load_test_grouped_data
 from src.evaluation.benchmark_statistics import compute_binary_metrics, student_macro_auc
+from src.evaluation.metrics import calculate_metrics, multimodal_stratified_evaluation
+from src.models.baselines.pykt_models import init_pykt_baseline, sync_pykt_device
 from src.utils.logger import get_logger
 
 
 class PyKTEvaluator:
     """
     Evaluator performing unrolled, anti-leakage question-level inference
-    and multimodal comparative analysis for pyKT models across XES3G5M and Eedi.
+    and comparative analysis for all 8 official pyKT baseline models.
     """
 
     def __init__(
@@ -42,31 +47,16 @@ class PyKTEvaluator:
         device: Optional[torch.device] = None,
         logger: Optional[Any] = None,
     ):
-        """
-        Initialize the evaluator.
-
-        Args:
-            raw_data_dir: Directory containing raw kc_level/metadata (XES3G5M) or pykt_kc_level (Eedi).
-            test_csv_path: Optional explicit path to kc_level test CSV.
-            processed_dir: Directory containing processed MMKT tensors (required for EediTestContext).
-            dataset_key: Canonical dataset identifier ('xes3g5m' or 'eedi').
-            test_split: Eedi evaluation split ('unified', 'public', or 'private').
-            expected_eval_count: Expected number of evaluated question-level interactions.
-            test_stride: Context-preserving stride used by EediTestContext (default: 100).
-            train_valid_csv_path: Optional explicit path to train_valid_sequences.csv.
-            device: Target evaluation device.
-            logger: Custom logger instance.
-        """
         self.raw_data_dir = raw_data_dir
         self.dataset_key = dataset_key.strip().lower()
         self.test_split = test_split.strip().lower()
-        self.processed_dir = processed_dir or ("data/processed/Eedi" if self.dataset_key == "eedi" else None)
         self.test_stride = test_stride
         self.logger = logger or get_logger("PyKTEvaluator")
 
         if self.dataset_key == "eedi":
             from src.evaluation.eedi_test_context import EXPECTED_EEDI_EVAL_COUNTS
 
+            self.processed_dir = processed_dir or "data/processed/Eedi"
             self.expected_eval_count = (
                 int(expected_eval_count)
                 if expected_eval_count is not None
@@ -78,25 +68,32 @@ class PyKTEvaluator:
                     self.processed_dir, "pykt_kc_level", f"test_{self.test_split}.csv"
                 )
             self.test_csv_path = test_csv_path or default_test_csv
+        elif self.dataset_key in ("assist2009", "assist2012", "assist2017"):
+            self.processed_dir = processed_dir or f"data/processed/{self.dataset_key}/acd_v3"
+            self.expected_eval_count = int(expected_eval_count) if expected_eval_count is not None else None
+            default_test_csv = os.path.join(raw_data_dir, "test.csv")
+            if not os.path.exists(default_test_csv):
+                default_test_csv = f"data/processed/{self.dataset_key}/pykt/test.csv"
+            self.test_csv_path = test_csv_path or default_test_csv
         else:
+            self.processed_dir = processed_dir
             self.expected_eval_count = int(expected_eval_count) if expected_eval_count is not None else 1099197
             self.test_csv_path = test_csv_path or os.path.join(raw_data_dir, "kc_level", "test.csv")
 
         if device is None:
             if torch.cuda.is_available():
                 self.device = torch.device("cuda")
-            elif torch.backends.mps.is_available():
+            elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
                 self.device = torch.device("mps")
             else:
                 self.device = torch.device("cpu")
         else:
-            self.device = device
+            self.device = torch.device(device) if isinstance(device, str) else device
 
         sync_pykt_device(self.device)
 
-        # Preload student grouped test sequences and stratification metadata
         self.logger.info(
-            f"Loading test student sequences and stratification metadata for {self.dataset_key.upper()} "
+            f"Loading test student sequences and metadata for {self.dataset_key.upper()} "
             f"(split={self.test_split}, path={self.test_csv_path})..."
         )
         self.test_students = load_test_grouped_data(
@@ -116,34 +113,22 @@ class PyKTEvaluator:
         )
         self.eedi_ctx = self.strat_meta.get("eedi_context")
         self.ground_truth_targets = self.strat_meta["targets"]
+        if self.expected_eval_count is None:
+            self.expected_eval_count = len(self.ground_truth_targets)
         assert len(self.ground_truth_targets) == self.expected_eval_count, (
-            f"Expected exactly {self.expected_eval_count:,} targets, got {len(self.ground_truth_targets):,}"
+            f"Expected {self.expected_eval_count:,} targets, got {len(self.ground_truth_targets):,}"
         )
         self.logger.info(
             f"Loaded {len(self.test_students)} students ({len(self.ground_truth_targets):,} interactions)."
         )
 
     def predict_dkt_all(self, model: nn.Module, batch_size: int = 1024) -> np.ndarray:
-        """
-        Predict question probabilities for all 3,613 test students using DKT.
-        
-        Adheres to pyKT's maxlen=200 context window specification (max_hist_len = 199):
-        1. For questions where historical interaction steps <= 199:
-           The hidden state trajectory is extracted from the causal LSTM unroll of the prefix.
-        2. For questions where historical interaction steps > 199:
-           To prevent out-of-distribution recurrent hidden state drift, the context window
-           is strictly capped to the most recent 199 historical steps (c[h-199:h], r[h-199:h])
-           and evaluated via batched inference.
-        3. Anti-leakage Question-Level Late Mean Fusion:
-           p_hat(u, t) = mean_{c in Q(u, t)} p_hat(u, t, c).
-        """
+        """Anti-leakage question-level inference for DKT (maxlen=200, Late Mean Fusion)."""
         all_preds: List[float] = []
-
         long_q_sub_c: List[List[int]] = []
         long_q_sub_r: List[List[int]] = []
         long_q_targets: List[List[int]] = []
         long_q_positions: List[int] = []
-
         pred_index = 0
 
         for student in self.test_students:
@@ -163,7 +148,7 @@ class PyKTEvaluator:
             r_prefix = torch.tensor([r_list[:prefix_len]], dtype=torch.long, device=self.device)
 
             with torch.no_grad():
-                y_prefix = model(c_prefix, r_prefix)[0].cpu().numpy()  # [prefix_len, num_c]
+                y_prefix = model(c_prefix, r_prefix)[0].cpu().numpy()
 
             for t in range(1, len(all_q)):
                 h_step = q_end_indices[t - 1]
@@ -175,8 +160,8 @@ class PyKTEvaluator:
                 else:
                     all_preds.append(0.0)
                     h_end = h_step + 1
-                    long_q_sub_c.append(c_list[h_end - 199:h_end])
-                    long_q_sub_r.append(r_list[h_end - 199:h_end])
+                    long_q_sub_c.append(c_list[h_end - 199 : h_end])
+                    long_q_sub_r.append(r_list[h_end - 199 : h_end])
                     long_q_targets.append(cur_concepts)
                     long_q_positions.append(pred_index)
 
@@ -190,45 +175,45 @@ class PyKTEvaluator:
             for b_start in range(0, num_long, batch_size):
                 b_end = min(b_start + batch_size, num_long)
                 cur_b = b_end - b_start
-
                 for i in range(cur_b):
                     idx = b_start + i
                     c_batch[i] = torch.tensor(long_q_sub_c[idx], device=self.device)
                     r_batch[i] = torch.tensor(long_q_sub_r[idx], device=self.device)
-
                 with torch.no_grad():
                     y_last = model(c_batch[:cur_b], r_batch[:cur_b])[:, -1, :].cpu().numpy()
-
                 for i in range(cur_b):
                     idx = b_start + i
-                    target_cs = long_q_targets[idx]
-                    pos = long_q_positions[idx]
-                    all_preds[pos] = float(np.mean(y_last[i, target_cs]))
+                    all_preds[long_q_positions[idx]] = float(np.mean(y_last[i, long_q_targets[idx]]))
 
         return np.asarray(all_preds, dtype=np.float32)
 
-    def predict_dkvmn_all(self, model: nn.Module, batch_size: int = 512) -> np.ndarray:
+    def _predict_memory_network_all(
+        self,
+        model: nn.Module,
+        is_deep_irt: bool = False,
+        batch_size: int = 512,
+    ) -> np.ndarray:
         """
-        Predict question probabilities for all 3,613 test students using DKVMN.
-        
-        Adheres to pyKT's maxlen=200 context window specification (max_hist_len = 199):
-        1. For questions where historical interaction steps <= 199:
-           Value memory updates sequentially from Mv0 over the prefix, freezing Mv at
-           the end of question t-1 for evaluating question t concepts.
-        2. For questions where historical interaction steps > 199:
-           Context is strictly capped to the most recent 199 historical steps (c[h-199:h], r[h-199:h])
-           to prevent memory state drift beyond the training sequence length.
-        3. Anti-leakage Question-Level Late Mean Fusion:
-           p_hat(u, t) = mean_{c in Q(u, t)} p_hat(u, t, c).
+        Shared anti-leakage question-level inference for memory-augmented models
+        (DKVMN and DeepIRT) with maxlen=200 and Late Mean Fusion.
         """
         all_preds: List[float] = []
-
         long_q_sub_c: List[List[int]] = []
         long_q_sub_r: List[List[int]] = []
         long_q_targets: List[List[int]] = []
         long_q_positions: List[int] = []
-
         pred_index = 0
+
+        def _read_probs(mv_sub: torch.Tensor, c_sub: torch.Tensor) -> np.ndarray:
+            k_sub = model.k_emb_layer(c_sub)
+            w_sub = torch.softmax(torch.matmul(k_sub, model.Mk.T), dim=-1)
+            read_vec = (w_sub.unsqueeze(-1) * mv_sub.unsqueeze(1)).sum(-2)
+            f_sub = torch.tanh(model.f_layer(torch.cat([read_vec, k_sub], dim=-1)))
+            if is_deep_irt:
+                stu_ability = model.ability_layer(model.dropout_layer(f_sub))
+                que_diff = model.diff_layer(model.dropout_layer(k_sub))
+                return torch.sigmoid(3.0 * stu_ability - que_diff).squeeze(-1).cpu().numpy()
+            return torch.sigmoid(model.p_layer(model.dropout_layer(f_sub))).squeeze(-1).cpu().numpy()
 
         for student in self.test_students:
             all_q = student["all_questions"]
@@ -259,20 +244,15 @@ class PyKTEvaluator:
                 for et, at, wt in zip(e.permute(1, 0, 2), a.permute(1, 0, 2), w.permute(1, 0, 2)):
                     Mvt = Mvt * (1 - (wt.unsqueeze(-1) * et.unsqueeze(1))) + (wt.unsqueeze(-1) * at.unsqueeze(1))
                     Mv.append(Mvt)
-                Mv_seq = torch.stack(Mv, dim=1)[0]  # [prefix_len + 1, size_m, dim_s]
+                Mv_seq = torch.stack(Mv, dim=1)[0]
 
-            # Collect queries for short-history questions
-            q_lengths = []
-            mv_indices = []
-            flat_concepts = []
-            short_q_slots = []
-
+            q_lengths, mv_indices, flat_concepts, short_q_slots = [], [], [], []
             for t in range(1, len(all_q)):
                 h_step = q_end_indices[t - 1]
                 cur_cs = all_q[t]["concepts"]
 
                 if h_step < 199:
-                    all_preds.append(0.0)  # placeholder for short
+                    all_preds.append(0.0)
                     short_q_slots.append(pred_index)
                     mv_idx = h_step + 1
                     q_lengths.append(len(cur_cs))
@@ -280,10 +260,10 @@ class PyKTEvaluator:
                         mv_indices.append(mv_idx)
                         flat_concepts.append(c)
                 else:
-                    all_preds.append(0.0)  # placeholder for long
+                    all_preds.append(0.0)
                     h_end = h_step + 1
-                    long_q_sub_c.append(c_list[h_end - 199:h_end])
-                    long_q_sub_r.append(r_list[h_end - 199:h_end])
+                    long_q_sub_c.append(c_list[h_end - 199 : h_end])
+                    long_q_sub_r.append(r_list[h_end - 199 : h_end])
                     long_q_targets.append(cur_cs)
                     long_q_positions.append(pred_index)
 
@@ -293,11 +273,7 @@ class PyKTEvaluator:
                 with torch.no_grad():
                     mv_sub = Mv_seq[mv_indices]
                     c_sub = torch.tensor(flat_concepts, dtype=torch.long, device=self.device).unsqueeze(1)
-                    k_sub = model.k_emb_layer(c_sub)
-                    w_sub = torch.softmax(torch.matmul(k_sub, model.Mk.T), dim=-1)
-                    read_vec = (w_sub.unsqueeze(-1) * mv_sub.unsqueeze(1)).sum(-2)
-                    f_sub = torch.tanh(model.f_layer(torch.cat([read_vec, k_sub], dim=-1)))
-                    p_sub = torch.sigmoid(model.p_layer(f_sub)).squeeze(-1).cpu().numpy()
+                    p_sub = _read_probs(mv_sub, c_sub)
 
                 if p_sub.ndim == 0:
                     p_sub = np.array([p_sub.item()])
@@ -305,10 +281,9 @@ class PyKTEvaluator:
                 cur_idx = 0
                 for s_i, m_len in enumerate(q_lengths):
                     pos = short_q_slots[s_i]
-                    all_preds[pos] = float(np.mean(p_sub[cur_idx:cur_idx + m_len]))
+                    all_preds[pos] = float(np.mean(p_sub[cur_idx : cur_idx + m_len]))
                     cur_idx += m_len
 
-        # Batched window inference for questions with history > 199
         num_long = len(long_q_positions)
         if num_long > 0:
             c_batch = torch.zeros((batch_size, 199), dtype=torch.long, device=self.device)
@@ -317,7 +292,6 @@ class PyKTEvaluator:
             for b_start in range(0, num_long, batch_size):
                 b_end = min(b_start + batch_size, num_long)
                 cur_b = b_end - b_start
-
                 for i in range(cur_b):
                     idx = b_start + i
                     c_batch[i] = torch.tensor(long_q_sub_c[idx], device=self.device)
@@ -337,47 +311,51 @@ class PyKTEvaluator:
                     for et, at, wt in zip(e.permute(1, 0, 2), a.permute(1, 0, 2), w.permute(1, 0, 2)):
                         Mvt = Mvt * (1 - (wt.unsqueeze(-1) * et.unsqueeze(1))) + (wt.unsqueeze(-1) * at.unsqueeze(1))
 
-                    # Read target concepts for each sample in batch
                     for i in range(cur_b):
                         idx = b_start + i
                         cur_cs = long_q_targets[idx]
                         pos = long_q_positions[idx]
                         c_q = torch.tensor(cur_cs, dtype=torch.long, device=self.device).unsqueeze(1)
-                        k_q = model.k_emb_layer(c_q)
-                        w_q = torch.softmax(torch.matmul(k_q, model.Mk.T), dim=-1)
                         mv_i = Mvt[i].unsqueeze(0).repeat(len(cur_cs), 1, 1)
-                        read_vec = (w_q.unsqueeze(-1) * mv_i.unsqueeze(1)).sum(-2)
-                        f_q = torch.tanh(model.f_layer(torch.cat([read_vec, k_q], dim=-1)))
-                        p_q = torch.sigmoid(model.p_layer(f_q)).squeeze(-1).cpu().numpy()
+                        p_q = _read_probs(mv_i, c_q)
                         all_preds[pos] = float(np.mean(p_q))
 
         return np.asarray(all_preds, dtype=np.float32)
 
-    def predict_sakt_all(self, model: nn.Module, batch_size: int = 512) -> np.ndarray:
-        """
-        Predict question probabilities for all 3,613 test students using SAKT in batches.
-        
-        Strict mathematical alignment with pyKT's SAKT:
-        1. Right-Padding: sub_hist_c and sub_hist_r (length h_len in [1, 199]) occupy positions 0 .. h_len - 1.
-           Because of ut_mask (upper-triangular causal attention mask), positions 0 .. h_len - 1 NEVER attend
-           to positions >= h_len, completely eliminating left-padded false interaction (c=0, r=0) leakage.
-        2. Shifted Query Alignment:
-           At history positions 0 .. h_len - 2: qry_mat[i, :h_len - 1] = c_mat[i, 1:h_len] (shifted concept query cshft).
-           At prediction position h_len - 1: qry_mat[i, h_len - 1] = target_concept.
-           This correctly aligns with multi-layer SAKT (num_en = 2) attention blocks.
-        3. Extraction at h_len - 1:
-           Prediction is gathered strictly at index h_len - 1: preds[i, h_len - 1].
-        4. Late Mean Fusion:
-           p_hat(u, t) = mean_{c in Q(u, t)} p_hat(u, t, c).
-        """
-        all_preds: List[float] = []
+    def predict_dkvmn_all(self, model: nn.Module, batch_size: int = 512) -> np.ndarray:
+        """Anti-leakage question-level inference for DKVMN."""
+        return self._predict_memory_network_all(model, is_deep_irt=False, batch_size=batch_size)
 
+    def predict_deep_irt_all(self, model: nn.Module, batch_size: int = 512) -> np.ndarray:
+        """Anti-leakage question-level inference for DeepIRT."""
+        return self._predict_memory_network_all(model, is_deep_irt=True, batch_size=batch_size)
+
+    @staticmethod
+    def _infer_model_max_seq_len(model: nn.Module, default: int = 200) -> int:
+        if hasattr(model, "seq_len"):
+            return int(getattr(model, "seq_len"))
+        embd_pos = getattr(model, "embd_pos", None)
+        if embd_pos is not None and hasattr(embd_pos, "num_embeddings"):
+            return int(embd_pos.num_embeddings)
+        inner = getattr(model, "model", None)
+        pos_emb = getattr(inner, "position_emb", None) if inner is not None else None
+        if pos_emb is not None:
+            if hasattr(pos_emb, "weight"):
+                return int(pos_emb.weight.size(1))
+            if hasattr(pos_emb, "pe"):
+                return int(pos_emb.pe.size(1))
+        return int(default)
+
+    def predict_sakt_all(self, model: nn.Module, batch_size: int = 512) -> np.ndarray:
+        """Anti-leakage right-padded batched question-level inference for SAKT."""
+        max_hist = max(1, self._infer_model_max_seq_len(model, default=200) - 1)
+        all_preds: List[float] = []
         q_kc_counts: List[int] = []
         kc_preds_list: List[float] = []
 
-        c_mat = torch.zeros((batch_size, 199), dtype=torch.long, device=self.device)
-        r_mat = torch.zeros((batch_size, 199), dtype=torch.long, device=self.device)
-        qry_mat = torch.zeros((batch_size, 199), dtype=torch.long, device=self.device)
+        c_mat = torch.zeros((batch_size, max_hist), dtype=torch.long, device=self.device)
+        r_mat = torch.zeros((batch_size, max_hist), dtype=torch.long, device=self.device)
+        qry_mat = torch.zeros((batch_size, max_hist), dtype=torch.long, device=self.device)
         h_lens_tensor = torch.zeros(batch_size, dtype=torch.long, device=self.device)
 
         buf_hist_c: List[List[int]] = []
@@ -388,7 +366,6 @@ class PyKTEvaluator:
             cur_b = len(buf_qry)
             if cur_b == 0:
                 return
-
             c_mat[:cur_b].zero_()
             r_mat[:cur_b].zero_()
             qry_mat[:cur_b].zero_()
@@ -403,7 +380,7 @@ class PyKTEvaluator:
                 c_mat[i, :h_l] = t_c
                 r_mat[i, :h_l] = t_r
                 if h_l > 1:
-                    qry_mat[i, :h_l - 1] = t_c[1:]
+                    qry_mat[i, : h_l - 1] = t_c[1:]
                 qry_mat[i, h_l - 1] = buf_qry[i]
 
             with torch.no_grad():
@@ -431,7 +408,7 @@ class PyKTEvaluator:
 
             for t in range(1, len(all_q)):
                 h_end = q_end_indices[t - 1] + 1
-                h_start = max(0, h_end - 199)
+                h_start = max(0, h_end - max_hist)
                 sub_c = c_list[h_start:h_end]
                 sub_r = r_list[h_start:h_end]
                 cur_cs = all_q[t]["concepts"]
@@ -449,10 +426,204 @@ class PyKTEvaluator:
         cur_idx = 0
         all_kc_preds = np.asarray(kc_preds_list, dtype=np.float32)
         for m_len in q_kc_counts:
-            all_preds.append(float(np.mean(all_kc_preds[cur_idx:cur_idx + m_len])))
+            all_preds.append(float(np.mean(all_kc_preds[cur_idx : cur_idx + m_len])))
             cur_idx += m_len
 
         return np.asarray(all_preds, dtype=np.float32)
+
+    def _predict_attn_windowed_all(
+        self,
+        model: nn.Module,
+        model_name: str,
+        batch_size: int = 1024,
+    ) -> np.ndarray:
+        """
+        Length-bucketed, zero-padding, anti-leakage batched question-level inference
+        for attention models requiring full (q, c, r) history (`akt`, `simplekt`, `saint`).
+
+        For every target question t >= 1 and each concept c in Q_t:
+        - History spans at most `max_hist` steps strictly before question t (`0 .. h_end - 1`).
+        - Target (q_t, c) is placed at position `h_len` with dummy response 0 (never read).
+        - Multi-concept question predictions are aggregated via Late Mean Fusion.
+        """
+        max_hist = max(1, self._infer_model_max_seq_len(model, default=200) - 1)
+        buckets: Dict[int, List[Tuple[int, List[int], List[int], List[int], int, int]]] = defaultdict(list)
+        q_kc_counts: List[int] = []
+        kc_slot = 0
+
+        for student in self.test_students:
+            all_q = student["all_questions"]
+            if len(all_q) <= 1:
+                continue
+
+            q_list, c_list, r_list, q_end_indices = [], [], [], []
+            for q in all_q:
+                for c in q["concepts"]:
+                    q_list.append(q["q_id"])
+                    c_list.append(c)
+                    r_list.append(q["response"])
+                q_end_indices.append(len(c_list) - 1)
+
+            for t in range(1, len(all_q)):
+                h_end = q_end_indices[t - 1] + 1
+                h_start = max(0, h_end - max_hist)
+                h_len = h_end - h_start
+                sub_q = q_list[h_start:h_end]
+                sub_c = c_list[h_start:h_end]
+                sub_r = r_list[h_start:h_end]
+                tgt_q = all_q[t]["q_id"]
+                cur_cs = all_q[t]["concepts"]
+                q_kc_counts.append(len(cur_cs))
+
+                for c in cur_cs:
+                    buckets[h_len].append((kc_slot, sub_q, sub_c, sub_r, tgt_q, c))
+                    kc_slot += 1
+
+        kc_preds = np.zeros(kc_slot, dtype=np.float32)
+
+        for h_len, items in buckets.items():
+            seq_len = h_len + 1
+            for b_start in range(0, len(items), batch_size):
+                chunk = items[b_start : b_start + batch_size]
+                cur_b = len(chunk)
+
+                cq_np = np.zeros((cur_b, seq_len), dtype=np.int64)
+                cc_np = np.zeros((cur_b, seq_len), dtype=np.int64)
+                cr_np = np.zeros((cur_b, seq_len), dtype=np.int64)
+                slots = np.empty(cur_b, dtype=np.int64)
+
+                for i, (slot_idx, sq, sc, sr, tq, tc) in enumerate(chunk):
+                    slots[i] = slot_idx
+                    cq_np[i, :h_len] = sq
+                    cq_np[i, h_len] = tq
+                    cc_np[i, :h_len] = sc
+                    cc_np[i, h_len] = tc
+                    cr_np[i, :h_len] = sr
+                    cr_np[i, h_len] = 0
+
+                cq = torch.from_numpy(cq_np).to(self.device)
+                cc = torch.from_numpy(cc_np).to(self.device)
+                cr = torch.from_numpy(cr_np).to(self.device)
+
+                with torch.no_grad():
+                    if model_name == "akt":
+                        y, _ = model(cc, cr, cq)
+                        p = y[:, -1]
+                    elif model_name == "simplekt":
+                        dcur = {
+                            "qseqs": cq[:, :-1],
+                            "cseqs": cc[:, :-1],
+                            "rseqs": cr[:, :-1],
+                            "shft_qseqs": cq[:, 1:],
+                            "shft_cseqs": cc[:, 1:],
+                            "shft_rseqs": cr[:, 1:],
+                        }
+                        y = model(dcur, train=False)
+                        p = y[:, -1]
+                    elif model_name == "saint":
+                        y = model(cq, cc, cr[:, :-1])
+                        p = y[:, -1]
+                    else:
+                        raise ValueError(f"Unsupported attention model '{model_name}'")
+
+                kc_preds[slots] = p.detach().float().cpu().numpy()
+
+        all_preds = np.empty(len(q_kc_counts), dtype=np.float32)
+        cur_idx = 0
+        for q_i, m_len in enumerate(q_kc_counts):
+            all_preds[q_i] = float(np.mean(kc_preds[cur_idx : cur_idx + m_len]))
+            cur_idx += m_len
+        return all_preds
+
+    def predict_akt_all(self, model: nn.Module, batch_size: int = 1024) -> np.ndarray:
+        """Anti-leakage question-level inference for AKT."""
+        return self._predict_attn_windowed_all(model, "akt", batch_size=batch_size)
+
+    def predict_simplekt_all(self, model: nn.Module, batch_size: int = 1024) -> np.ndarray:
+        """Anti-leakage question-level inference for simpleKT."""
+        return self._predict_attn_windowed_all(model, "simplekt", batch_size=batch_size)
+
+    def predict_saint_all(self, model: nn.Module, batch_size: int = 1024) -> np.ndarray:
+        """Anti-leakage question-level inference for SAINT."""
+        return self._predict_attn_windowed_all(model, "saint", batch_size=batch_size)
+
+    def predict_qikt_all(self, model: nn.Module, batch_size: int = 512) -> np.ndarray:
+        """
+        Length-bucketed, anti-leakage question-level inference for native pyKT QIKT
+        operating directly on question trajectories and multi-concept arrays.
+        """
+        max_concepts = 1
+        for s in self.test_students:
+            for q in s["all_questions"]:
+                if len(q["concepts"]) > max_concepts:
+                    max_concepts = len(q["concepts"])
+
+        buckets: Dict[int, List[Tuple[int, List[int], List[List[int]], List[int]]]] = defaultdict(list)
+        q_slot = 0
+
+        for student in self.test_students:
+            all_q = student["all_questions"]
+            if len(all_q) <= 1:
+                continue
+
+            q_list = [q["q_id"] for q in all_q]
+            c_list = [q["concepts"] for q in all_q]
+            r_list = [q["response"] for q in all_q]
+
+            for t in range(1, len(all_q)):
+                h_start = max(0, t - 199)
+                w_len = t - h_start + 1
+                sub_q = q_list[h_start : t + 1]
+                sub_c = c_list[h_start : t + 1]
+                # Dummy 0 at target step t; QIKTNet strictly indexes emb_qca[:, :-1]
+                sub_r = r_list[h_start:t] + [0]
+                buckets[w_len].append((q_slot, sub_q, sub_c, sub_r))
+                q_slot += 1
+
+        all_preds = np.zeros(q_slot, dtype=np.float32)
+
+        for w_len, items in buckets.items():
+            for b_start in range(0, len(items), batch_size):
+                chunk = items[b_start : b_start + batch_size]
+                cur_b = len(chunk)
+
+                cq_np = np.zeros((cur_b, w_len), dtype=np.int64)
+                cc_np = np.full((cur_b, w_len, max_concepts), -1, dtype=np.int64)
+                cr_np = np.zeros((cur_b, w_len), dtype=np.int64)
+                slots = np.empty(cur_b, dtype=np.int64)
+
+                for i, (slot_idx, sq, sc, sr) in enumerate(chunk):
+                    slots[i] = slot_idx
+                    cq_np[i] = sq
+                    cr_np[i] = sr
+                    for step_idx, cs in enumerate(sc):
+                        n_c = min(len(cs), max_concepts)
+                        cc_np[i, step_idx, :n_c] = cs[:n_c]
+
+                cq = torch.from_numpy(cq_np).to(self.device)
+                cc = torch.from_numpy(cc_np).to(self.device)
+                cr = torch.from_numpy(cr_np).to(self.device)
+
+                dcur = {
+                    "qseqs": cq[:, :-1],
+                    "cseqs": cc[:, :-1, :],
+                    "rseqs": cr[:, :-1].float(),
+                    "tseqs": torch.zeros_like(cq[:, :-1]),
+                    "shft_qseqs": cq[:, 1:],
+                    "shft_cseqs": cc[:, 1:, :],
+                    "shft_rseqs": cr[:, 1:].float(),
+                    "shft_tseqs": torch.zeros_like(cq[:, 1:]),
+                    "masks": torch.ones_like(cq[:, :-1], dtype=torch.bool),
+                    "smasks": torch.ones_like(cq[:, :-1], dtype=torch.bool),
+                }
+
+                with torch.no_grad():
+                    y = model.predict_one_step(dcur)
+                    p = y[:, -1]
+
+                all_preds[slots] = p.detach().float().cpu().numpy()
+
+        return all_preds
 
     def predict_model(
         self,
@@ -460,25 +631,32 @@ class PyKTEvaluator:
         model_name: str,
     ) -> np.ndarray:
         """
-        Generate aligned question-level predictions across all 3,613 test students.
-
-        Args:
-            model: PyTorch model loaded with trained weights.
-            model_name: Identifier ('dkt', 'dkvmn', 'sakt').
-
-        Returns:
-            np.ndarray of shape [1,099,197] containing predicted probabilities.
+        Generate aligned question-level predictions across all test students.
         """
-        model.eval()
-        model_name = model_name.lower().strip()
-        self.logger.info(f"Running anti-leakage question-level inference for {model_name.upper()}...")
+        m_key = model_name.lower().strip()
+        if m_key == "qikt":
+            model.model.eval()
+        else:
+            model.eval()
 
-        if model_name in ["dkt", "dkt+"]:
+        self.logger.info(f"Running anti-leakage question-level inference for {m_key.upper()}...")
+
+        if m_key in ("dkt", "dkt+"):
             preds_arr = self.predict_dkt_all(model)
-        elif model_name in ["dkvmn", "deep_irt"]:
+        elif m_key == "dkvmn":
             preds_arr = self.predict_dkvmn_all(model)
-        elif model_name in ["sakt"]:
+        elif m_key == "deep_irt":
+            preds_arr = self.predict_deep_irt_all(model)
+        elif m_key == "sakt":
             preds_arr = self.predict_sakt_all(model)
+        elif m_key == "akt":
+            preds_arr = self.predict_akt_all(model)
+        elif m_key == "simplekt":
+            preds_arr = self.predict_simplekt_all(model)
+        elif m_key == "saint":
+            preds_arr = self.predict_saint_all(model)
+        elif m_key == "qikt":
+            preds_arr = self.predict_qikt_all(model)
         else:
             raise ValueError(f"Unsupported model name: {model_name}")
 
@@ -492,13 +670,7 @@ class PyKTEvaluator:
         checkpoint_path: str,
     ) -> Tuple[np.ndarray, Dict[str, Any]]:
         """
-        Load checkpoint, run question-level inference, and compute stratified metrics.
-
-        Args:
-            checkpoint_path: Path to best_model.pt checkpoint file.
-
-        Returns:
-            Tuple of (predictions array [N_eval], evaluation results dict).
+        Load checkpoint, run question-level inference, and compute all metrics.
         """
         if not os.path.exists(checkpoint_path):
             raise FileNotFoundError(f"Checkpoint not found at: {checkpoint_path}")
@@ -530,14 +702,8 @@ class PyKTEvaluator:
         preds: np.ndarray,
     ) -> Dict[str, Any]:
         """
-        Compute global, multimodal, remedial, cold-start, and (on Eedi) comprehensive
-        calibration + pedagogical stratified metrics.
-
-        Args:
-            preds: Array of predicted probabilities aligned with ground_truth_targets.
-
-        Returns:
-            Nested dictionary of all evaluation metrics.
+        Compute global binary & calibration metrics, student macro-AUC, frequency tiers,
+        remedial stratification, and dataset-specific multimodal / Eedi strata.
         """
         targets = self.strat_meta["targets"]
         q_ids = self.strat_meta["q_ids"]
@@ -545,7 +711,6 @@ class PyKTEvaluator:
         prev_m_img_s = self.strat_meta["prev_m_img_s"]
         train_counts = self.strat_meta["train_question_counts"]
 
-        # 1. Base multimodal stratification
         strat_results = multimodal_stratified_evaluation(
             preds=preds,
             targets=targets,
@@ -556,9 +721,7 @@ class PyKTEvaluator:
             rare_threshold=10,
         )
 
-        # 2. Remedial learning stratification (response at tau-1 == 0 vs == 1)
         remedial_mask = self.strat_meta["remedial_mask"]
-
         strat_results["remedial_after_incorrect"] = calculate_metrics(
             preds[remedial_mask], targets[remedial_mask]
         )
@@ -566,24 +729,24 @@ class PyKTEvaluator:
             preds[~remedial_mask], targets[~remedial_mask]
         )
 
-        # 3. Frequency tiers: Rare (<=10), Medium (11..100), Frequent (>100)
         q_freqs = np.array([train_counts.get(int(q), 0) for q in q_ids])
-        mask_rare = (q_freqs <= 10)
+        mask_rare = q_freqs <= 10
         mask_med = (q_freqs > 10) & (q_freqs <= 100)
-        mask_freq = (q_freqs > 100)
+        mask_freq = q_freqs > 100
 
         strat_results["freq_rare_le10"] = calculate_metrics(preds[mask_rare], targets[mask_rare])
         strat_results["freq_medium_11to100"] = calculate_metrics(preds[mask_med], targets[mask_med])
         strat_results["freq_frequent_gt100"] = calculate_metrics(preds[mask_freq], targets[mask_freq])
 
-        # 4. Extended binary calibration + Eedi pedagogical strata (when EediTestContext is attached)
-        if getattr(self, "eedi_ctx", None) is not None:
-            ext_global = compute_binary_metrics(preds, targets)
-            macro = student_macro_auc(preds, targets, self.eedi_ctx.student_index)
+        ext_global = compute_binary_metrics(preds, targets)
+        student_index = self.strat_meta.get("student_index")
+        if student_index is not None:
+            macro = student_macro_auc(preds, targets, student_index)
             ext_global["student_macro_auc"] = macro["macro_auc"]
             ext_global["student_macro_auc_std"] = macro["std_auc"]
-            strat_results["overall_extended"] = ext_global
+        strat_results["overall_extended"] = ext_global
 
+        if getattr(self, "eedi_ctx", None) is not None:
             eedi_strata: Dict[str, Dict[str, Any]] = {}
             for s_name, s_mask in self.eedi_ctx.strata_masks().items():
                 if int(np.sum(s_mask)) == 0:
@@ -603,24 +766,12 @@ class PyKTEvaluator:
         baseline_fold_aucs: List[float],
         proposed_fold_aucs: List[float],
     ) -> Dict[str, float]:
-        """
-        Execute paired Student's t-test and Wilcoxon signed-rank test across 5 folds.
-
-        Args:
-            baseline_fold_aucs: List of 5 fold AUC values for baseline model.
-            proposed_fold_aucs: List of 5 fold AUC values for proposed model.
-
-        Returns:
-            Dictionary with t_statistic, p_value_ttest, wilcoxon_stat, and p_value_wilcoxon.
-        """
+        """Execute paired Student's t-test and Wilcoxon signed-rank test across 5 folds."""
         assert len(baseline_fold_aucs) == len(proposed_fold_aucs) == 5, (
             "Both models must have exactly 5 fold AUC values."
         )
         diff = np.array(proposed_fold_aucs) - np.array(baseline_fold_aucs)
-
         t_res = stats.ttest_rel(proposed_fold_aucs, baseline_fold_aucs)
-
-        # Wilcoxon signed-rank test
         try:
             w_res = stats.wilcoxon(proposed_fold_aucs, baseline_fold_aucs)
             w_stat, w_p = float(w_res.statistic), float(w_res.pvalue)

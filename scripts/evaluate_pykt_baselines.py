@@ -20,8 +20,9 @@ Usage:
 import argparse
 import json
 import os
+import shutil
 import sys
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 import numpy as np
 import torch
 
@@ -30,18 +31,27 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 from src.data.dataset_router import resolve_dataset_key, resolve_dataset_paths, resolve_split_tag
 from src.evaluation.pykt_evaluator import PyKTEvaluator
+from src.models.baselines.pykt_models import SUPPORTED_PYKT_MODELS
 from src.utils.config import load_yaml_config
 from src.utils.logger import get_logger
 
+DATASET_PYKT_CFG_MAP = {
+    "xes3g5m": "configs/dataset/xes3g5m_pykt.yaml",
+    "eedi": "configs/dataset/eedi_pykt.yaml",
+    "assist2009": "configs/dataset/assist2009_pykt.yaml",
+    "assist2012": "configs/dataset/assist2012_pykt.yaml",
+    "assist2017": "configs/dataset/assist2017_pykt.yaml",
+}
+
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Evaluate pyKT baselines on XES3G5M or Eedi.")
+    parser = argparse.ArgumentParser(description="Evaluate pyKT baselines on supported benchmarks.")
     parser.add_argument(
         "--dataset",
         type=str,
         default=None,
-        choices=["xes3g5m", "eedi"],
-        help="Target dataset shortcut ('xes3g5m' or 'eedi').",
+        choices=["xes3g5m", "eedi", "assist2009", "assist2012", "assist2017"],
+        help="Target dataset shortcut ('xes3g5m', 'eedi', 'assist2009', 'assist2012', or 'assist2017').",
     )
     parser.add_argument(
         "--test_split",
@@ -56,8 +66,8 @@ def parse_args():
         "--model",
         type=str,
         default="all",
-        choices=["dkt", "dkvmn", "sakt", "all"],
-        help="Model to evaluate ('dkt', 'dkvmn', 'sakt', or 'all').",
+        choices=list(SUPPORTED_PYKT_MODELS) + ["all"],
+        help="Model to evaluate or 'all'.",
     )
     parser.add_argument(
         "--dataset_config",
@@ -98,6 +108,14 @@ def parse_args():
         "--recompute",
         action="store_true",
         help="Force recomputation of predictions even if test_preds*.npy exists.",
+    )
+    parser.add_argument(
+        "--drive_backup_dir",
+        "--drive-backup-dir",
+        dest="drive_backup_dir",
+        type=str,
+        default=None,
+        help="Optional backup directory (e.g. Google Drive) to sync fold metrics and reports.",
     )
     return parser.parse_args()
 
@@ -210,6 +228,9 @@ def evaluate_model_family(
 
         os.makedirs(ckpt_dir, exist_ok=True)
         np.save(preds_save_path, preds)
+        fold_metrics_path = os.path.join(ckpt_dir, f"fold_metrics{split_tag}.json")
+        with open(fold_metrics_path, "w", encoding="utf-8") as mf:
+            json.dump(metrics, mf, indent=2)
         logger.info(
             f"{model_name.upper()} Fold {f} Test AUC: {metrics['overall']['auc']:.4f} | "
             f"Test ACC: {metrics['overall']['acc']:.4f} | Val AUC: {metrics.get('val_auc', 0.0):.4f}"
@@ -269,9 +290,9 @@ def _generate_eedi_markdown_report(
     v3_5fold = mmkt_refs.get("acd_v3_5fold", {})
 
     md_lines = [
-        "# Báo Cáo Đánh Giá Toàn Diện Các Mô Hình Cơ Sở pyKT (DKT, DKVMN, SAKT) Trên Eedi NeurIPS 2020 (Task 3 & 4)",
+        "# Báo Cáo Đánh Giá Toàn Diện Các Mô Hình Cơ Sở pyKT Trên Eedi NeurIPS 2020 (Task 3 & 4)",
         "",
-        f"> **Báo cáo kỹ thuật:** Tổng hợp kết quả huấn luyện 5-Fold Cross-Validation và đánh giá quy chiếu cấp độ câu hỏi (*Question-Level Late Mean Fusion*, `num_c = 57` kỹ năng lá cấp 3) đối với **DKT**, **DKVMN**, và **SAKT** nguyên bản từ thư viện **pyKT** trên phân vùng kiểm thử **`{test_split}`** (**{n_eval:,} tương tác** của **{n_students:,} học sinh**), đối sánh 1-đối-1 với **ACD-MMKTv3** và các biến thể cắt bỏ.",
+        f"> **Báo cáo kỹ thuật:** Tổng hợp kết quả huấn luyện 5-Fold Cross-Validation và đánh giá quy chiếu cấp độ câu hỏi (*Question-Level Late Mean Fusion*, `num_c = 57` kỹ năng lá cấp 3) đối với các mô hình **pyKT** trên phân vùng kiểm thử **`{test_split}`** (**{n_eval:,} tương tác** của **{n_students:,} học sinh**), đối sánh 1-đối-1 với **ACD-MMKTv3** và các biến thể cắt bỏ.",
         "",
         "---",
         "",
@@ -281,7 +302,7 @@ def _generate_eedi_markdown_report(
         "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
 
-    for m_name in ["dkt", "dkvmn", "sakt"]:
+    for m_name in SUPPORTED_PYKT_MODELS:
         res = eval_results.get(m_name, {})
         if not res:
             continue
@@ -368,7 +389,7 @@ def _generate_eedi_markdown_report(
         val = float(item["auc"])
         return "N/A" if np.isnan(val) else f"{val:.4f}"
 
-    for m_name in ["dkt", "dkvmn", "sakt"]:
+    for m_name in SUPPORTED_PYKT_MODELS:
         res = eval_results.get(m_name, {})
         if not res:
             continue
@@ -422,7 +443,7 @@ def _generate_eedi_markdown_report(
     for prop_label, prop_aucs in [("ACD-MMKTv3 (Full)", full_fold_aucs), ("Ablation 1 (`Pure KC`)", ab1_fold_aucs)]:
         if len(prop_aucs) != 5:
             continue
-        for m_name in ["dkt", "dkvmn", "sakt"]:
+        for m_name in SUPPORTED_PYKT_MODELS:
             res = eval_results.get(m_name, {})
             if not res or len(res.get("fold_aucs", [])) != 5:
                 continue
@@ -475,28 +496,43 @@ def generate_markdown_report(
         )
         return
 
+    def _fmt_metric_auc(d: Dict[str, Any], key: str) -> str:
+        item = d.get(key, {})
+        if not item or item.get("num_samples", 0) == 0 or item.get("auc") is None:
+            return "N/A"
+        val = float(item["auc"])
+        return "N/A" if np.isnan(val) else f"{val:.4f}"
+
     md_lines = [
-        "# Báo Cáo Đánh Giá Toàn Diện Các Mô Hình Cơ Sở pyKT (DKT, DKVMN, SAKT) Trên XES3G5M",
+        f"# Báo Cáo Đánh Giá Toàn Diện Các Mô Hình Cơ Sở pyKT Trên {dataset_key.upper()}",
         "",
-        f"> **Báo cáo kỹ thuật:** Bản báo cáo này tổng hợp kết quả huấn luyện 5-Fold Cross-Validation và đánh giá quy chiếu cấp độ câu hỏi (Question-Level Late Fusion) đối với ba mô hình Knowledge Tracing cơ sở gồm **DKT**, **DKVMN**, và **SAKT** được khởi tạo trực tiếp từ thư viện **pyKT**. Toàn bộ kết quả được đối sánh 1-đối-1 trên đúng **{n_eval:,} tương tác kiểm thử độc lập** với các mô hình Đa phương thức đề xuất (**MG-MMKT**, **MG-MMKTv2**).",
+        f"> **Báo cáo kỹ thuật:** Bản báo cáo này tổng hợp kết quả huấn luyện 5-Fold Cross-Validation và đánh giá quy chiếu cấp độ câu hỏi (Question-Level Late Fusion) đối với các mô hình Knowledge Tracing cơ sở được khởi tạo trực tiếp từ thư viện **pyKT**. Toàn bộ kết quả được đối sánh 1-đối-1 trên đúng **{n_eval:,} tương tác kiểm thử độc lập** ({n_students:,} học sinh).",
         "",
         "---",
         "",
         "## 1. Bảng So Sánh Hiệu Năng Toàn Cục (Global 5-Fold Performance)",
         "",
-        "| Mô hình | Nguồn kiến trúc | Test ROC-AUC (Mean ± Std) | Test ACC (Mean ± Std) | 5-Fold Ensemble AUC | 5-Fold Ensemble ACC |",
-        "| :--- | :--- | :---: | :---: | :---: | :---: |",
+        "| Mô hình | Nguồn kiến trúc | Tham số | Test ROC-AUC (Mean ± Std) | Test ACC (Mean ± Std) | 5-Fold Ensemble AUC | 5-Fold Ensemble ACC | RMSE | Brier | ECE | Macro-AUC |",
+        "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
 
-    for m_name in ["dkt", "dkvmn", "sakt"]:
+    for m_name in SUPPORTED_PYKT_MODELS:
         res = eval_results.get(m_name, {})
         if not res:
             continue
+        ext = res["ensemble_metrics"].get("overall_extended", {})
+        p_cnt = res.get("num_parameters", 0)
         m_auc = f"{res['mean_test_auc']:.4f} ± {res['std_test_auc']:.4f}"
         m_acc = f"{res['mean_test_acc']:.4f} ± {res['std_test_acc']:.4f}"
         ens_auc = f"{res['ensemble_metrics']['overall']['auc']:.4f}"
         ens_acc = f"{res['ensemble_metrics']['overall']['acc']:.4f}"
-        md_lines.append(f"| **{m_name.upper()}** | pyKT (`pykt.models`) | {m_auc} | {m_acc} | {ens_auc} | {ens_acc} |")
+        rmse = f"{ext['rmse']:.4f}" if "rmse" in ext else "--"
+        brier = f"{ext['brier']:.4f}" if "brier" in ext else "--"
+        ece = f"{ext['ece']:.4f}" if "ece" in ext else "--"
+        macro_auc = f"{ext['student_macro_auc']:.4f}" if "student_macro_auc" in ext else "--"
+        md_lines.append(
+            f"| **{m_name.upper()}** | pyKT (`pykt.models`) | {p_cnt:,} | {m_auc} | {m_acc} | {ens_auc} | {ens_acc} | {rmse} | {brier} | {ece} | {macro_auc} |"
+        )
 
     if "mg_mmkt" in mmkt_refs:
         ref1 = mmkt_refs["mg_mmkt"]
@@ -527,20 +563,20 @@ def generate_markdown_report(
         "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ])
 
-    for m_name in ["dkt", "dkvmn", "sakt"]:
+    for m_name in SUPPORTED_PYKT_MODELS:
         res = eval_results.get(m_name, {})
         if not res:
             continue
         em = res["ensemble_metrics"]
         md_lines.append(
             f"| **{m_name.upper()}** (pyKT) | "
-            f"{em['overall']['auc']:.4f} | "
-            f"{em['questions_with_image']['auc']:.4f} | "
-            f"{em['questions_text_only']['auc']:.4f} | "
-            f"{em['prior_step_had_solution_image']['auc']:.4f} | "
-            f"{em['remedial_after_incorrect']['auc']:.4f} | "
-            f"{em['freq_rare_le10']['auc']:.4f} | "
-            f"{em['freq_frequent_gt100']['auc']:.4f} |"
+            f"{_fmt_metric_auc(em, 'overall')} | "
+            f"{_fmt_metric_auc(em, 'questions_with_image')} | "
+            f"{_fmt_metric_auc(em, 'questions_text_only')} | "
+            f"{_fmt_metric_auc(em, 'prior_step_had_solution_image')} | "
+            f"{_fmt_metric_auc(em, 'remedial_after_incorrect')} | "
+            f"{_fmt_metric_auc(em, 'freq_rare_le10')} | "
+            f"{_fmt_metric_auc(em, 'freq_frequent_gt100')} |"
         )
 
     md_lines.extend([
@@ -558,7 +594,7 @@ def generate_markdown_report(
     paired_tests_rendered = 0
     if "mg_mmkt_v2" in mmkt_refs:
         v2_aucs = [f["test_auc"] for f in mmkt_refs["mg_mmkt_v2"]["single_fold_results"]]
-        for m_name in ["dkt", "dkvmn", "sakt"]:
+        for m_name in SUPPORTED_PYKT_MODELS:
             res = eval_results.get(m_name, {})
             if not res or len(res.get("fold_aucs", [])) != 5:
                 continue
@@ -586,20 +622,41 @@ def generate_markdown_report(
         f.write("\n".join(md_lines) + "\n")
 
 
+def _sync_dir_to_backup(src_dir: str, dst_dir: Optional[str], logger: Any) -> None:
+    """Copy reports or checkpoints to Google Drive backup if configured."""
+    if not dst_dir or not os.path.isdir(src_dir):
+        return
+    try:
+        os.makedirs(dst_dir, exist_ok=True)
+        for root, _, files in os.walk(src_dir):
+            rel_root = os.path.relpath(root, src_dir)
+            target_root = dst_dir if rel_root == "." else os.path.join(dst_dir, rel_root)
+            os.makedirs(target_root, exist_ok=True)
+            for fname in files:
+                src_file = os.path.join(root, fname)
+                dst_file = os.path.join(target_root, fname)
+                if not os.path.exists(dst_file) or os.path.getmtime(src_file) > os.path.getmtime(dst_file):
+                    shutil.copy2(src_file, dst_file)
+    except Exception as exc:
+        logger.warning(f"Backup sync skipped due to error: {exc}")
+
+
 def main():
     args = parse_args()
 
-    dataset_config_path = args.dataset_config or (
-        "configs/dataset/eedi_pykt.yaml" if args.dataset == "eedi" else "configs/dataset/xes3g5m_pykt.yaml"
+    dataset_config_path = args.dataset_config or DATASET_PYKT_CFG_MAP.get(
+        args.dataset or "xes3g5m",
+        "configs/dataset/xes3g5m_pykt.yaml",
     )
     dataset_cfg = load_yaml_config(dataset_config_path) if os.path.exists(dataset_config_path) else {}
     dataset_key = resolve_dataset_key(dataset_cfg=dataset_cfg, dataset_arg=args.dataset)
 
-    train_config_path = args.train_config or (
-        "configs/train_pykt_eedi.yaml"
-        if (dataset_key == "eedi" and os.path.exists("configs/train_pykt_eedi.yaml"))
-        else "configs/train_pykt.yaml"
-    )
+    if args.train_config:
+        train_config_path = args.train_config
+    elif dataset_key == "eedi" and os.path.exists("configs/train_pykt_eedi.yaml"):
+        train_config_path = "configs/train_pykt_eedi.yaml"
+    else:
+        train_config_path = "configs/train_pykt.yaml"
     train_cfg = load_yaml_config(train_config_path) if os.path.exists(train_config_path) else {}
 
     paths = resolve_dataset_paths(
@@ -644,6 +701,17 @@ def main():
         train_valid_csv_path = os.path.join(
             raw_data_dir, dataset_cfg.get("train_valid_file", "train_valid_sequences.csv")
         )
+    elif dataset_key in {"assist2009", "assist2012", "assist2017"}:
+        raw_data_dir = dataset_cfg.get("raw_data_dir", f"data/processed/{dataset_key}/pykt")
+        test_csv_path = dataset_cfg.get(
+            "test_csv_path",
+            os.path.join(raw_data_dir, dataset_cfg.get("test_file", "test.csv")),
+        )
+        processed_dir = dataset_cfg.get("processed_dir", f"data/processed/{dataset_key}/acd_v3")
+        expected_eval = dataset_cfg.get("expected_eval_count", None)
+        train_valid_csv_path = os.path.join(
+            raw_data_dir, dataset_cfg.get("train_valid_file", "train_valid_sequences.csv")
+        )
     else:
         raw_data_dir = dataset_cfg.get("raw_root_dir", "data/raw/XES3G5M")
         test_csv_path = dataset_cfg.get("test_csv_path", os.path.join(raw_data_dir, "kc_level", "test.csv"))
@@ -665,7 +733,7 @@ def main():
     )
     mmkt_refs = load_mmkt_reference_results(dataset_key, reports_dir, split_tag=split_tag)
 
-    models_to_eval = ["dkt", "dkvmn", "sakt"] if args.model == "all" else [args.model]
+    models_to_eval = list(SUPPORTED_PYKT_MODELS) if args.model == "all" else [args.model]
     all_eval_results: Dict[str, Any] = {}
 
     for m in models_to_eval:
@@ -699,6 +767,18 @@ def main():
         n_students=len(evaluator.test_students),
     )
     logger.info(f"Comprehensive Markdown report generated at: {md_path}")
+
+    if args.drive_backup_dir:
+        _sync_dir_to_backup(
+            reports_dir,
+            os.path.join(args.drive_backup_dir, "reports", "pykt_baselines", dataset_key),
+            logger,
+        )
+        _sync_dir_to_backup(
+            checkpoints_dir,
+            os.path.join(args.drive_backup_dir, "checkpoints", "pykt_baselines", dataset_key),
+            logger,
+        )
 
 
 if __name__ == "__main__":

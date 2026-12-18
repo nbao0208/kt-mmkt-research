@@ -51,6 +51,7 @@ import json
 import math
 import os
 from collections import Counter
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -108,7 +109,11 @@ def _get_dataset_paths(dataset_key: str) -> Dict[str, str]:
     raise ValueError(f"Unsupported dataset_key '{dataset_key}'.")
 
 
-def _model_checkpoint_catalog(dataset_key: str, opt_dir: Optional[str] = None) -> Dict[str, Dict[str, str]]:
+def _model_checkpoint_catalog(
+    dataset_key: str,
+    opt_dir: Optional[str] = None,
+    opt_exp_ids: Optional[List[str]] = None,
+) -> Dict[str, Dict[str, str]]:
     """
     Return exact local Fold-0 checkpoint and prediction file locations for v3.0, v3.1, v3.2,
     and optional v3.2+ optimization checkpoints under opt_dir.
@@ -230,9 +235,12 @@ def _model_checkpoint_catalog(dataset_key: str, opt_dir: Optional[str] = None) -
             "result": os.path.join(v3_2_val, "v3_2_cold_start_with_vpost", "result.json"),
         }
     if opt_dir:
+        allowed_opt = set(opt_exp_ids) if opt_exp_ids is not None else None
         ds_opt = os.path.join(opt_dir, dataset_key)
         if os.path.isdir(ds_opt):
             for exp_name in sorted(os.listdir(ds_opt)):
+                if allowed_opt is not None and exp_name not in allowed_opt:
+                    continue
                 edir = os.path.join(ds_opt, exp_name)
                 if not os.path.isdir(edir):
                     continue
@@ -512,6 +520,7 @@ def run_paired_stats_and_slices_v3_2(
     ctx: Dict[str, Any],
     n_bootstrap: int = 2000,
     opt_dir: Optional[str] = None,
+    opt_exp_ids: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
     Compute full pointwise/calibration/slice metrics and complete Student-Clustered
@@ -521,7 +530,7 @@ def run_paired_stats_and_slices_v3_2(
     targets = ctx["targets"]
     student_idx = ctx["student_index"]
     strata = ctx["strata"]
-    catalog = _model_checkpoint_catalog(dataset_key, opt_dir=opt_dir)
+    catalog = _model_checkpoint_catalog(dataset_key, opt_dir=opt_dir, opt_exp_ids=opt_exp_ids)
 
     full_ids = [
         k for k in catalog
@@ -749,6 +758,19 @@ def run_eraser_faithfulness_pairwise(
     k_pcts = [10, 20, 30]
 
     def _eval_text_eraser(stream: str) -> Dict[str, Any]:
+        fc_h_chk = model.sub2.fc_txt_hidden if stream == "stem" else model.sub2.fc_sol_hidden
+        fc_o_chk = model.sub2.fc_txt_out if stream == "stem" else model.sub2.fc_sol_out
+        if fc_h_chk is None or fc_o_chk is None:
+            return {
+                "num_items": 0,
+                "skipped": True,
+                "comp_aopc_attn": 0.0,
+                "comp_aopc_random": 0.0,
+                "comp_aopc_grad": 0.0,
+                "suff_aopc_attn": 0.0,
+                "comp_vs_random_ratio": 1.0,
+                "wilcoxon_p_vs_random": 1.0,
+            }
         comp_attn, comp_rand, comp_grad = {k: [] for k in k_pcts}, {k: [] for k in k_pcts}, {k: [] for k in k_pcts}
         suff_attn = {k: [] for k in k_pcts}
 
@@ -1262,13 +1284,14 @@ def run_deep_psychometric_and_gradient_audit(
     irt_obj: Dict[str, Any],
     device: torch.device,
     opt_dir: Optional[str] = None,
+    opt_exp_ids: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
     Audit frequency-stratified Tier-2 content preservation, three definitions of residual
     sign contradiction, cross-branch collinearity, CTT-vs-2PL scale bias across v3.0/v3.1/v3.2,
     Task 3 consensus, and Stage-1 empirical gradient ratios for ACD-MMKTv3.2.
     """
-    catalog = _model_checkpoint_catalog(dataset_key, opt_dir=opt_dir)
+    catalog = _model_checkpoint_catalog(dataset_key, opt_dir=opt_dir, opt_exp_ids=opt_exp_ids)
     n_q = aux["N_q_folds"][0].cpu().numpy().astype(np.float64)
     mu_concept_prior = aux["mu_concept_folds"][0].float()
     mu_concept = mu_concept_prior.numpy().astype(np.float64)
@@ -1980,17 +2003,33 @@ def run_tier3_plausibility_recovery_audit(
     static_item_bank: Dict[str, Any],
     mu_concept_prior: torch.Tensor,
     device: torch.device,
+    stem_224_dir_override: Optional[Path] = None,
+    M_patch_q_override: Optional[torch.Tensor] = None,
+    patch_valid_override: Optional[np.ndarray] = None,
+    token_to_word_s_override: Optional[List[List[str]]] = None,
 ) -> Tuple[Dict[str, Any], Dict[int, Dict[str, float]]]:
     """
     Evaluate whether ACD-MMKTv3.2 recovers Tier-3 text effective-token focus and
     visual foreground ink/edge pixel alignment compared with ACD-MMKTv3 and v3.1.
+    Supports optional overrides for clean/high-resolution item banks (e.g., Eedi-Clean-v2 14x14).
     """
     cfg = DATASET_CONFIGS[dataset_key]
     qstore = EediQuestionStore(cfg) if dataset_key == "eedi" else XES3G5MQuestionStore(cfg)
-    mod_masks = qstore.modality_masks
+    if token_to_word_s_override is not None:
+        qstore.token_to_word_s = token_to_word_s_override
+    mod_masks = static_item_bank["modality_masks"].numpy()
     vis_qids = np.where(mod_masks[:, 0] > 0.5)[0].tolist()
-    M_patch_q = torch.from_numpy(qstore.M_patch_q).float()
-    patch_valid_all = qstore.patch_valid_mask.astype(bool)
+    M_patch_q = (
+        M_patch_q_override.float()
+        if M_patch_q_override is not None
+        else static_item_bank.get("M_patch_q", torch.from_numpy(qstore.M_patch_q)).float()
+    )
+    if patch_valid_override is not None:
+        patch_valid_all = patch_valid_override.astype(bool)
+    elif M_patch_q_override is not None:
+        patch_valid_all = (M_patch_q.numpy() > -1e4)
+    else:
+        patch_valid_all = (M_patch_q.numpy() > -1e4) if M_patch_q.shape[1] != qstore.patch_valid_mask.shape[1] else qstore.patch_valid_mask.astype(bool)
     static_ctx = static_item_bank.get(
         "question_static_ctx", torch.zeros((cfg.num_questions, 15))
     ).float()
@@ -2000,6 +2039,7 @@ def run_tier3_plausibility_recovery_audit(
     # Precompute spatial pixel stats for all visual questions from actual 224x224 PNGs
     num_patches = int(M_patch_q.size(1)) if M_patch_q.ndim >= 2 else 49
     grid_size = max(1, int(math.isqrt(num_patches)))
+    img_root_dir = Path(stem_224_dir_override) if stem_224_dir_override is not None else cfg.stem_224_cache_dir
     ink_by_qid: Dict[int, np.ndarray] = {}
     edge_by_qid: Dict[int, np.ndarray] = {}
     sat_by_qid: Dict[int, np.ndarray] = {}
@@ -2007,9 +2047,9 @@ def run_tier3_plausibility_recovery_audit(
 
     for qid in vis_qids:
         img_path = (
-            cfg.stem_224_cache_dir / f"{qid}.png"
+            img_root_dir / f"{qid}.png"
             if dataset_key == "eedi"
-            else cfg.stem_224_cache_dir / f"{qid}_0.png"
+            else img_root_dir / f"{qid}_0.png"
         )
         ink_p, edge_p, sat_p = compute_patch_visual_stats(img_path, grid_size=grid_size)
         ink_by_qid[qid] = ink_p
@@ -2048,6 +2088,8 @@ def run_tier3_plausibility_recovery_audit(
                 "beta_txt_s": props_out["beta_txt_s"].detach().cpu(),
             }
         }
+        if props_out.get("A_cross_q") is None:
+            continue
         A_cross_all = props_out["A_cross_q"].detach().cpu().numpy()
         beta_q_all = props_out["beta_txt_q"].detach().cpu().numpy()
 
@@ -2185,6 +2227,7 @@ def run_all_local_v3_2_checks_for_dataset(
     device_str: str = "cpu",
     n_bootstrap: int = 2000,
     opt_dir: Optional[str] = None,
+    opt_exp_ids: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Run all 6 local post-hoc validation modules for a single dataset (Eedi or XES3G5M)."""
     paths = _get_dataset_paths(dataset_key)
@@ -2200,21 +2243,29 @@ def run_all_local_v3_2_checks_for_dataset(
     ctx = build_aligned_test_context(dataset_key, data_dir)
 
     print("[1/6] Paired stats, targeted slices, Stage2-vs-Stage1, and Cold-Start 15%...", flush=True)
-    paired_res = run_paired_stats_and_slices_v3_2(dataset_key, static_item_bank, ctx, n_bootstrap=n_bootstrap, opt_dir=opt_dir)
+    paired_res = run_paired_stats_and_slices_v3_2(
+        dataset_key, static_item_bank, ctx, n_bootstrap=n_bootstrap, opt_dir=opt_dir, opt_exp_ids=opt_exp_ids
+    )
 
-    catalog = _model_checkpoint_catalog(dataset_key, opt_dir=opt_dir)
-    audit_model_keys = ["v3_1_pairwise_gcn", "v3_2_pairwise_gcn", "v3_2_lite"]
-    if dataset_key == "eedi":
-        audit_model_keys.append("v3_2_with_vpost")
-    for k in catalog:
-        if k.startswith("exp2_4_") or k.startswith("exp3_1_"):
-            audit_model_keys.append(k)
+    catalog = _model_checkpoint_catalog(dataset_key, opt_dir=opt_dir, opt_exp_ids=opt_exp_ids)
+    if opt_exp_ids:
+        # Targeted Exp 3.3 mode: audit requested optimization runs plus v3_2_lite anchor
+        selected_opt = [k for k in opt_exp_ids if k in catalog]
+        audit_model_keys = ["v3_2_lite"] + [k for k in selected_opt if k != "v3_2_lite"]
+        t3_model_keys = ["v3_2_lite"] + [k for k in selected_opt if k != "v3_2_lite"]
+    else:
+        audit_model_keys = ["v3_1_pairwise_gcn", "v3_2_pairwise_gcn", "v3_2_lite"]
+        if dataset_key == "eedi":
+            audit_model_keys.append("v3_2_with_vpost")
+        for k in catalog:
+            if k.startswith("exp2_4_") or k.startswith("exp3_1_"):
+                audit_model_keys.append(k)
 
-    # Tier-3 plausibility recovery audit (also collects spatial image stats for C7)
-    t3_model_keys = ["v3_2_pairwise_gcn"] + (["v3_2_with_vpost"] if dataset_key == "eedi" else [])
-    for k in catalog:
-        if (k.startswith("exp2_4_") or k.startswith("exp3_1_")) and k not in t3_model_keys:
-            t3_model_keys.append(k)
+        t3_model_keys = ["v3_2_pairwise_gcn"] + (["v3_2_with_vpost"] if dataset_key == "eedi" else [])
+        for k in catalog:
+            if (k.startswith("exp2_4_") or k.startswith("exp3_1_")) and k not in t3_model_keys:
+                t3_model_keys.append(k)
+
     t3_models = {}
     for mk in t3_model_keys:
         if mk in catalog and os.path.exists(catalog[mk]["ckpt"]):
@@ -2229,11 +2280,14 @@ def run_all_local_v3_2_checks_for_dataset(
     gc.collect()
 
     print("[3/6] Deep psychometrics, Tier-2 sign contradiction, CTT-vs-2PL bias & Stage-1 gradient ratio...", flush=True)
-    psych_res = run_deep_psychometric_and_gradient_audit(dataset_key, data_dir, static_item_bank, aux, irt_obj, device, opt_dir=opt_dir)
+    psych_res = run_deep_psychometric_and_gradient_audit(
+        dataset_key, data_dir, static_item_bank, aux, irt_obj, device, opt_dir=opt_dir, opt_exp_ids=opt_exp_ids
+    )
 
     eraser_res: Dict[str, Any] = {}
     c4_c7_res: Dict[str, Any] = {}
     c8_c12_res: Dict[str, Any] = {}
+    opt_set = set(opt_exp_ids or [])
     for mk in audit_model_keys:
         if mk not in catalog or not os.path.exists(catalog[mk]["ckpt"]):
             continue
@@ -2243,7 +2297,7 @@ def run_all_local_v3_2_checks_for_dataset(
         print(f"[4/6] ERASER faithfulness suite ({mk})...", flush=True)
         eraser_res[mk] = run_eraser_faithfulness_pairwise(dataset_key, model, static_item_bank, ctx, mu_concept_prior, device)
 
-        if mk in ("v3_1_pairwise_gcn", "v3_2_pairwise_gcn", "v3_2_with_vpost") or mk.startswith("exp2_4_") or mk.startswith("exp3_1_"):
+        if mk in opt_set or mk in ("v3_1_pairwise_gcn", "v3_2_pairwise_gcn", "v3_2_lite", "v3_2_with_vpost") or mk.startswith("exp2_4_") or mk.startswith("exp3_1_"):
             print(f"[5/6] C4 Drop0/50/100 stress-test & C7 partial Spearman ({mk})...", flush=True)
             c4_c7_res[mk] = run_c4_stress_and_c7_visual_audit(
                 dataset_key, model, static_item_bank, ctx, mu_concept_prior, irt_obj, img_summary_by_qid, device

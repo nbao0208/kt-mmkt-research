@@ -1,0 +1,23 @@
+# Model Architecture Hyperparameters for ACD-MMKTv3.2 without item-specific residual (epsilon_q == 0)
+model_name: "acd_mmkt_v3_2_no_eps"
+num_questions: 7652
+num_kcs: 1175
+d_raw_txt: 768
+d_raw_img: 768
+d_model: 128
+num_heads: 4
+max_seq_len: 200
+dropout: 0.15
+gamma_vis: 1.5
+delta_a: 0.1
+p_visual_drop: 0.15
+
+# Standard ACD-MMKTv3.2 Architectural Switches (epsilon_q disabled)
+concept_mode: "pairwise_gcn"         # 1-layer Pairwise Co-Occurrence GCN
+gcn_layers: 1
+use_exercise_attn: true              # Stream 1 Causal Self-Attention enabled
+use_lltm_r_residual: false           # epsilon_q strictly disabled (Stage 1 only, zero epsilon penalty)
+use_solution: true                   # Enabled on multimodal datasets; auto-disabled on tabular ASSISTments
+use_visual: true                     # Enabled on multimodal datasets; auto-disabled on tabular ASSISTments
+post_diag_mode: "none"               # Fair baseline protocol across all 5 datasets
+use_3pl_guessing: false              # Standard monotonic 2PL-IRT readout

@@ -1,0 +1,15 @@
+# Dataset Configuration for ASSISTments 2012 (Official pyKT 5-Fold + Split-Aligned ACD-MMKTv3.2)
+dataset_name: "assist2012"
+display_name: "ASSISTments 2012"
+raw_csv: "data/raw/assistments2012/2012-2013-data-with-predictions-4-final.csv"
+raw_data_dir: "data/processed/assist2012/pykt"
+raw_root_dir: "data/processed/assist2012/pykt"
+data_dir: "data/processed/assist2012/acd_v3"
+processed_dir: "data/processed/assist2012/acd_v3"
+train_valid_file: "train_valid_sequences.csv"
+train_valid_que_file: "train_valid_sequences_quelevel.csv"
+test_file: "test.csv"
+max_seq_len: 200
+test_stride: 100
+folds: [0, 1, 2, 3, 4]
+use_multimodal: false

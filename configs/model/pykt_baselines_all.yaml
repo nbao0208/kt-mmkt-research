@@ -1,0 +1,79 @@
+# Unified Official pyKT Baseline Hyperparameters for all 8 Models
+# Fair 128-dim latent representation aligned with ACD-MMKTv3.2 (d_model=128)
+models:
+  dkt:
+    emb_size: 128
+    dropout: 0.2
+    emb_type: "qid"
+
+  dkvmn:
+    dim_s: 128
+    size_m: 50
+    dropout: 0.2
+    emb_type: "qid"
+
+  deep_irt:
+    dim_s: 128
+    size_m: 50
+    dropout: 0.2
+    emb_type: "qid"
+
+  sakt:
+    seq_len: 200
+    emb_size: 128
+    num_attn_heads: 4
+    num_en: 2
+    dropout: 0.2
+    emb_type: "qid"
+
+  akt:
+    d_model: 128
+    n_blocks: 1
+    d_ff: 256
+    num_attn_heads: 4
+    final_fc_dim: 256
+    kq_same: 1
+    separate_qa: false
+    l2: 0.00001
+    dropout: 0.2
+    use_pid: true
+    emb_type: "qid"
+
+  simplekt:
+    d_model: 128
+    n_blocks: 2
+    d_ff: 256
+    num_attn_heads: 4
+    final_fc_dim: 256
+    final_fc_dim2: 128
+    seq_len: 200
+    kq_same: 1
+    separate_qa: false
+    l2: 0.00001
+    dropout: 0.2
+    use_pid: true
+    emb_type: "qid"
+
+  saint:
+    seq_len: 200
+    emb_size: 128
+    num_attn_heads: 4
+    n_blocks: 2
+    dropout: 0.2
+    emb_type: "qid"
+
+  qikt:
+    emb_size: 128
+    mlp_layer_num: 1
+    dropout: 0.2
+    emb_type: "iekt"
+    other_config:
+      output_mode: "an"
+      output_c_all_lambda: 1.0
+      output_c_next_lambda: 1.0
+      output_q_all_lambda: 1.0
+      output_q_next_lambda: 0.0
+      loss_c_all_lambda: 1.0
+      loss_c_next_lambda: 1.0
+      loss_q_all_lambda: 1.0
+      loss_q_next_lambda: 1.0
