@@ -787,6 +787,24 @@ def main() -> None:
             # 2. Official pyKT baselines
             pykt_models = [m for m in models if m != PROPOSED_MODEL]
             if pykt_models:
+                if ds == "xes3g5m":
+                    missing_xes = [
+                        p
+                        for p in (
+                            "data/raw/XES3G5M/kc_level/train_valid_sequences.csv",
+                            "data/raw/XES3G5M/kc_level/test.csv",
+                        )
+                        if not os.path.exists(p)
+                    ]
+                    if missing_xes:
+                        logger.error(
+                            "[xes3g5m] Missing required pyKT CSV files: %s. "
+                            "Upload `kc_level/train_valid_sequences.csv` (166 MB) and `kc_level/test.csv` (41 MB) "
+                            "(plus optional `metadata/questions.json` and `question_level/train_valid_sequences_quelevel.csv`) "
+                            "to Google Drive under `kt-mmkt-research/data/raw/XES3G5M/` and re-run Cell 5.",
+                            missing_xes,
+                        )
+                        sys.exit(1)
                 any_trained = False
                 for m_name in pykt_models:
                     done_folds = inspect_completed_folds(ds, m_name, args.folds, split_tag)
