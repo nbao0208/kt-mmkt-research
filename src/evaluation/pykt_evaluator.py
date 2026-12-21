@@ -431,6 +431,54 @@ class PyKTEvaluator:
 
         return np.asarray(all_preds, dtype=np.float32)
 
+    @staticmethod
+    def _infer_model_vocab_limits(model: nn.Module, model_name: str) -> Tuple[Optional[int], Optional[int], Optional[int]]:
+        """
+        Inspect actual embedding table sizes on an official pyKT model.
+
+        Returns:
+            (q_limit, c_limit, q_oob_fallback) where valid indices are:
+              0 <= q < q_limit, 0 <= c < c_limit.
+            For AKT / simpleKT, `difficult_param` has size `n_pid + 1` with index `n_pid`
+            zero-initialized specifically as the unknown/padding item slot.
+        """
+        m_key = model_name.lower().strip()
+        q_limit: Optional[int] = None
+        c_limit: Optional[int] = None
+        q_fallback: Optional[int] = None
+
+        if m_key in ("akt", "simplekt"):
+            if hasattr(model, "difficult_param") and getattr(model, "n_pid", 0) > 0:
+                n_emb = int(model.difficult_param.num_embeddings)
+                q_limit = n_emb
+                q_fallback = n_emb - 1
+            if hasattr(model, "q_embed"):
+                c_limit = int(model.q_embed.num_embeddings)
+        elif m_key == "saint":
+            enc = getattr(model, "encoder", None)
+            if enc is not None and len(enc) > 0:
+                if hasattr(enc[0], "embd_ex"):
+                    q_limit = int(enc[0].embd_ex.num_embeddings)
+                    q_fallback = max(0, q_limit - 1)
+                if hasattr(enc[0], "embd_in"):
+                    c_limit = int(enc[0].embd_in.num_embeddings)
+        elif m_key == "qikt":
+            inner = getattr(model, "model", None)
+            q_emb = getattr(inner, "que_emb", None) if inner is not None else None
+            if q_emb is not None:
+                if hasattr(q_emb, "que_emb") and hasattr(q_emb.que_emb, "num_embeddings"):
+                    q_limit = int(q_emb.que_emb.num_embeddings)
+                    q_fallback = max(0, q_limit - 1)
+                if hasattr(q_emb, "concept_emb"):
+                    c_emb = q_emb.concept_emb
+                    if hasattr(c_emb, "num_embeddings"):
+                        c_limit = int(c_emb.num_embeddings)
+                    elif hasattr(c_emb, "shape") and len(c_emb.shape) >= 1:
+                        c_limit = int(c_emb.shape[0])
+                elif hasattr(inner, "num_c"):
+                    c_limit = int(inner.num_c)
+        return q_limit, c_limit, q_fallback
+
     def _predict_attn_windowed_all(
         self,
         model: nn.Module,
@@ -480,6 +528,10 @@ class PyKTEvaluator:
                     kc_slot += 1
 
         kc_preds = np.zeros(kc_slot, dtype=np.float32)
+        q_limit, c_limit, q_fallback = self._infer_model_vocab_limits(model, model_name)
+        warned_oob_q = False
+        warned_oob_c = False
+        warned_oob_r = False
 
         for h_len, items in buckets.items():
             seq_len = h_len + 1
@@ -500,6 +552,40 @@ class PyKTEvaluator:
                     cc_np[i, h_len] = tc
                     cr_np[i, :h_len] = sr
                     cr_np[i, h_len] = 0
+
+                if q_limit is not None:
+                    oob_q = (cq_np < 0) | (cq_np >= q_limit)
+                    if oob_q.any():
+                        if not warned_oob_q:
+                            self.logger.warning(
+                                f"[OOB GUARD] {model_name.upper()} question IDs out of bounds for "
+                                f"embedding size {q_limit} (min={int(cq_np.min())}, max={int(cq_np.max())}, "
+                                f"count={int(oob_q.sum())}); mapping OOB IDs to fallback slot {q_fallback}."
+                            )
+                            warned_oob_q = True
+                        cq_np = np.where(oob_q, int(q_fallback if q_fallback is not None else 0), cq_np)
+
+                if c_limit is not None:
+                    oob_c = (cc_np < 0) | (cc_np >= c_limit)
+                    if oob_c.any():
+                        if not warned_oob_c:
+                            self.logger.warning(
+                                f"[OOB GUARD] {model_name.upper()} concept IDs out of bounds for "
+                                f"embedding size {c_limit} (min={int(cc_np.min())}, max={int(cc_np.max())}, "
+                                f"count={int(oob_c.sum())}); clamping into [0, {c_limit - 1}]."
+                            )
+                            warned_oob_c = True
+                        cc_np = np.clip(cc_np, 0, c_limit - 1)
+
+                oob_r = (cr_np < 0) | (cr_np > 1)
+                if oob_r.any():
+                    if not warned_oob_r:
+                        self.logger.warning(
+                            f"[OOB GUARD] {model_name.upper()} response values out of {{0, 1}} "
+                            f"(min={int(cr_np.min())}, max={int(cr_np.max())}, count={int(oob_r.sum())}); clamping."
+                        )
+                        warned_oob_r = True
+                    cr_np = np.clip(cr_np, 0, 1)
 
                 cq = torch.from_numpy(cq_np).to(self.device)
                 cc = torch.from_numpy(cc_np).to(self.device)
@@ -581,6 +667,9 @@ class PyKTEvaluator:
                 q_slot += 1
 
         all_preds = np.zeros(q_slot, dtype=np.float32)
+        q_limit, c_limit, q_fallback = self._infer_model_vocab_limits(model, "qikt")
+        warned_qikt_q = False
+        warned_qikt_c = False
 
         for w_len, items in buckets.items():
             for b_start in range(0, len(items), batch_size):
@@ -599,6 +688,30 @@ class PyKTEvaluator:
                     for step_idx, cs in enumerate(sc):
                         n_c = min(len(cs), max_concepts)
                         cc_np[i, step_idx, :n_c] = cs[:n_c]
+
+                if q_limit is not None:
+                    oob_q = (cq_np < 0) | (cq_np >= q_limit)
+                    if oob_q.any():
+                        if not warned_qikt_q:
+                            self.logger.warning(
+                                f"[OOB GUARD] QIKT question IDs out of bounds for embedding size {q_limit} "
+                                f"(min={int(cq_np.min())}, max={int(cq_np.max())}); mapping to fallback {q_fallback}."
+                            )
+                            warned_qikt_q = True
+                        cq_np = np.where(oob_q, int(q_fallback if q_fallback is not None else 0), cq_np)
+
+                if c_limit is not None:
+                    valid_c = cc_np != -1
+                    oob_c = valid_c & ((cc_np < 0) | (cc_np >= c_limit))
+                    if oob_c.any():
+                        if not warned_qikt_c:
+                            self.logger.warning(
+                                f"[OOB GUARD] QIKT concept IDs out of bounds for embedding size {c_limit}; clamping."
+                            )
+                            warned_qikt_c = True
+                        cc_np = np.where(oob_c, np.clip(cc_np, 0, c_limit - 1), cc_np)
+
+                cr_np = np.clip(cr_np, 0, 1)
 
                 cq = torch.from_numpy(cq_np).to(self.device)
                 cc = torch.from_numpy(cc_np).to(self.device)
@@ -687,6 +800,10 @@ class PyKTEvaluator:
         )
         model.load_state_dict(ckpt["model_state_dict"])
         num_params = int(sum(p.numel() for p in model.parameters() if p.requires_grad))
+        self.logger.info(
+            f"Loaded {model_name.upper()} Fold {fold} checkpoint "
+            f"(num_c={model_config.get('num_c')}, num_q={model_config.get('num_q')}, params={num_params:,})."
+        )
 
         preds = self.predict_model(model, model_name)
         metrics = self.compute_all_metrics(preds)

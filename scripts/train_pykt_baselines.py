@@ -85,10 +85,12 @@ def resolve_pykt_dataset_dims(dataset_key: str, dataset_cfg: dict) -> dict:
     if os.path.exists(keyid_path):
         with open(keyid_path, "r", encoding="utf-8") as f:
             k2i = json.load(f)
-        if num_c is None and "concepts" in k2i:
-            num_c = len(k2i["concepts"])
-        if num_q is None and "questions" in k2i:
-            num_q = len(k2i["questions"])
+        if num_c is None and "concepts" in k2i and isinstance(k2i["concepts"], dict) and k2i["concepts"]:
+            c_vals = [int(v) for v in k2i["concepts"].values()]
+            num_c = max(len(k2i["concepts"]), max(c_vals) + 1)
+        if num_q is None and "questions" in k2i and isinstance(k2i["questions"], dict) and k2i["questions"]:
+            q_vals = [int(v) for v in k2i["questions"].values()]
+            num_q = max(len(k2i["questions"]), max(q_vals) + 1)
         if max_concepts is None and "max_concepts" in k2i:
             max_concepts = int(k2i["max_concepts"])
 
@@ -98,10 +100,10 @@ def resolve_pykt_dataset_dims(dataset_key: str, dataset_cfg: dict) -> dict:
             dcfg_json = json.load(f)
         if dataset_key in dcfg_json:
             entry = dcfg_json[dataset_key]
-            if num_c is None and "num_c" in entry:
-                num_c = int(entry["num_c"])
-            if num_q is None and "num_q" in entry:
-                num_q = int(entry["num_q"])
+            if "num_c" in entry:
+                num_c = max(int(num_c or 0), int(entry["num_c"]))
+            if "num_q" in entry:
+                num_q = max(int(num_q or 0), int(entry["num_q"]))
             if max_concepts is None and "max_concepts" in entry:
                 max_concepts = int(entry["max_concepts"])
 
