@@ -647,3 +647,93 @@ def test_benchmark_orchestrator_dry_run_and_colab_notebook_validity():
         assert resolved["checkpoint_dir"] == f"outputs/checkpoints/pykt_baselines/{ds_key}"
         assert resolved["output_report_dir"] == f"outputs/reports/pykt_baselines/{ds_key}"
         assert resolved["log_dir"] == f"outputs/logs/pykt_baselines/{ds_key}"
+
+
+@pytest.mark.parametrize("output_mode", ["an", "an_irt"])
+def test_qikt_streaming_eval_exact_equivalence_with_predict_one_step(output_mode):
+    """
+    Verify that the O(1)-VRAM streaming `predict_qikt_all` produces mathematically identical
+    predictions (< 1e-5) to native `QIKT.predict_one_step` across multi-concept trajectories
+    and chunk boundaries (`chunk_len=4` over 11-step student sequences).
+    """
+    torch.manual_seed(123)
+    num_q, num_c, max_c = 25, 10, 3
+    model_cfg = {
+        "num_q": num_q,
+        "num_c": num_c,
+        "max_concepts": max_c,
+        "emb_size": 16,
+        "dropout": 0.0,
+        "emb_type": "iekt",
+        "mlp_layer_num": 1,
+        "output_mode": output_mode,
+    }
+    model = init_pykt_baseline("qikt", model_cfg, device=torch.device("cpu"))
+    model.model.eval()
+
+    # Construct 3 synthetic students of varying lengths (including > chunk_len)
+    students = [
+        {
+            "uid": 1,
+            "all_questions": [
+                {"q_id": (i * 3) % num_q, "concepts": [i % num_c, (i + 2) % num_c], "response": i % 2}
+                for i in range(11)
+            ],
+        },
+        {
+            "uid": 2,
+            "all_questions": [
+                {"q_id": (i * 5 + 1) % num_q, "concepts": [i % num_c], "response": (i + 1) % 2}
+                for i in range(6)
+            ],
+        },
+        {
+            "uid": 3,
+            "all_questions": [
+                {"q_id": (i * 7 + 2) % num_q, "concepts": [0, 3, 7], "response": 1 if i % 3 == 0 else 0}
+                for i in range(9)
+            ],
+        },
+    ]
+    for s in students:
+        s["eval_questions"] = s["all_questions"][1:]
+
+    ev = PyKTEvaluator.__new__(PyKTEvaluator)
+    ev.device = torch.device("cpu")
+    ev.test_students = students
+    ev.expected_eval_count = sum(len(s["eval_questions"]) for s in students)
+    ev.logger = PyKTEvaluator.__dict__.get("logger", None)
+
+    streaming_preds = ev.predict_qikt_all(model, batch_size=2, chunk_len=4)
+
+    # Reference predictions using native QIKT.predict_one_step directly on each full student
+    ref_preds = []
+    with torch.no_grad():
+        for s in students:
+            all_q = s["all_questions"]
+            L = len(all_q)
+            cq = torch.tensor([[q["q_id"] for q in all_q]], dtype=torch.long)
+            cc = torch.full((1, L, max_c), -1, dtype=torch.long)
+            for t, q in enumerate(all_q):
+                for j, c_id in enumerate(q["concepts"]):
+                    cc[0, t, j] = c_id
+            cr = torch.tensor([[q["response"] for q in all_q]], dtype=torch.float32)
+            dcur = {
+                "qseqs": cq[:, :-1],
+                "cseqs": cc[:, :-1, :],
+                "rseqs": cr[:, :-1],
+                "tseqs": torch.zeros_like(cq[:, :-1]),
+                "shft_qseqs": cq[:, 1:],
+                "shft_cseqs": cc[:, 1:, :],
+                "shft_rseqs": cr[:, 1:],
+                "shft_tseqs": torch.zeros_like(cq[:, 1:]),
+                "masks": torch.ones_like(cq[:, :-1], dtype=torch.bool),
+                "smasks": torch.ones_like(cq[:, :-1], dtype=torch.bool),
+            }
+            y = model.predict_one_step(dcur)[0].cpu().numpy()
+            ref_preds.extend(y.tolist())
+
+    ref_arr = np.asarray(ref_preds, dtype=np.float32)
+    assert streaming_preds.shape == ref_arr.shape
+    max_diff = float(np.max(np.abs(streaming_preds - ref_arr)))
+    assert max_diff < 1e-5, f"Streaming QIKT mismatch for output_mode={output_mode}: max_diff={max_diff}"

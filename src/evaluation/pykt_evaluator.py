@@ -633,108 +633,178 @@ class PyKTEvaluator:
         """Anti-leakage question-level inference for SAINT."""
         return self._predict_attn_windowed_all(model, "saint", batch_size=batch_size)
 
-    def predict_qikt_all(self, model: nn.Module, batch_size: int = 512) -> np.ndarray:
+    def predict_qikt_all(
+        self,
+        model: nn.Module,
+        batch_size: int = 64,
+        chunk_len: int = 256,
+    ) -> np.ndarray:
         """
-        Length-bucketed, anti-leakage question-level inference for native pyKT QIKT
-        operating directly on question trajectories and multi-concept arrays.
+        Memory-safe, streaming, anti-leakage question-level inference for native pyKT QIKT.
+
+        Because QIKTNet is a strictly causal unidirectional LSTM (`que_lstm_layer` and
+        `concept_lstm_layer`) followed by pointwise MLP heads, each student's full
+        trajectory can be streamed in chunks of `chunk_len` steps while carrying LSTM
+        hidden states across chunks. Moreover, `y_question_all` only requires the dot
+        product against row `q_tgt` of `out_question_all.out.weight`, avoiding the
+        massive `[B, T, num_q]` + `F.one_hot(..., num_q)` allocation (~65 GB on
+        ASSISTments 2012 where num_q > 53,000) while remaining mathematically identical
+        to `QIKT.predict_one_step` (< 1e-6 float32 tolerance).
         """
+        net = model.model
+        net.eval()
+
         max_concepts = 1
         for s in self.test_students:
             for q in s["all_questions"]:
                 if len(q["concepts"]) > max_concepts:
                     max_concepts = len(q["concepts"])
 
-        buckets: Dict[int, List[Tuple[int, List[int], List[List[int]], List[int]]]] = defaultdict(list)
-        q_slot = 0
-
+        # Collect valid students (at least 2 questions) along with output offset
+        valid_records: List[Tuple[int, int, List[int], List[List[int]], List[int]]] = []
+        total_eval = 0
         for student in self.test_students:
             all_q = student["all_questions"]
-            if len(all_q) <= 1:
+            n_q = len(all_q)
+            if n_q <= 1:
                 continue
+            q_list = [int(q["q_id"]) for q in all_q]
+            c_list = [list(q["concepts"]) for q in all_q]
+            r_list = [int(q["response"]) for q in all_q]
+            valid_records.append((total_eval, n_q, q_list, c_list, r_list))
+            total_eval += n_q - 1
 
-            q_list = [q["q_id"] for q in all_q]
-            c_list = [q["concepts"] for q in all_q]
-            r_list = [q["response"] for q in all_q]
+        all_preds = np.zeros(total_eval, dtype=np.float32)
+        if not valid_records:
+            return all_preds
 
-            for t in range(1, len(all_q)):
-                h_start = max(0, t - 199)
-                w_len = t - h_start + 1
-                sub_q = q_list[h_start : t + 1]
-                sub_c = c_list[h_start : t + 1]
-                # Dummy 0 at target step t; QIKTNet strictly indexes emb_qca[:, :-1]
-                sub_r = r_list[h_start:t] + [0]
-                buckets[w_len].append((q_slot, sub_q, sub_c, sub_r))
-                q_slot += 1
-
-        all_preds = np.zeros(q_slot, dtype=np.float32)
         q_limit, c_limit, q_fallback = self._infer_model_vocab_limits(model, "qikt")
         warned_qikt_q = False
         warned_qikt_c = False
 
-        for w_len, items in buckets.items():
-            for b_start in range(0, len(items), batch_size):
-                chunk = items[b_start : b_start + batch_size]
-                cur_b = len(chunk)
+        # Sort by sequence length to minimize padding waste within each batch
+        valid_records.sort(key=lambda rec: rec[1])
 
-                cq_np = np.zeros((cur_b, w_len), dtype=np.int64)
-                cc_np = np.full((cur_b, w_len, max_concepts), -1, dtype=np.int64)
-                cr_np = np.zeros((cur_b, w_len), dtype=np.int64)
-                slots = np.empty(cur_b, dtype=np.int64)
+        output_c_all_lambda = float(net.other_config.get("output_c_all_lambda", 1))
+        output_c_next_lambda = float(net.other_config.get("output_c_next_lambda", 1))
+        output_q_all_lambda = float(net.other_config.get("output_q_all_lambda", 1))
+        output_mode = getattr(net, "output_mode", "an")
 
-                for i, (slot_idx, sq, sc, sr) in enumerate(chunk):
-                    slots[i] = slot_idx
-                    cq_np[i] = sq
-                    cr_np[i] = sr
-                    for step_idx, cs in enumerate(sc):
-                        n_c = min(len(cs), max_concepts)
-                        cc_np[i, step_idx, :n_c] = cs[:n_c]
+        for b_start in range(0, len(valid_records), batch_size):
+            batch_recs = valid_records[b_start : b_start + batch_size]
+            cur_b = len(batch_recs)
+            max_len = max(rec[1] for rec in batch_recs)
 
-                if q_limit is not None:
-                    oob_q = (cq_np < 0) | (cq_np >= q_limit)
-                    if oob_q.any():
-                        if not warned_qikt_q:
-                            self.logger.warning(
-                                f"[OOB GUARD] QIKT question IDs out of bounds for embedding size {q_limit} "
-                                f"(min={int(cq_np.min())}, max={int(cq_np.max())}); mapping to fallback {q_fallback}."
-                            )
-                            warned_qikt_q = True
-                        cq_np = np.where(oob_q, int(q_fallback if q_fallback is not None else 0), cq_np)
+            q_np = np.zeros((cur_b, max_len), dtype=np.int64)
+            c_np = np.full((cur_b, max_len, max_concepts), -1, dtype=np.int64)
+            r_np = np.zeros((cur_b, max_len), dtype=np.int64)
+            lengths = np.empty(cur_b, dtype=np.int64)
 
-                if c_limit is not None:
-                    valid_c = cc_np != -1
-                    oob_c = valid_c & ((cc_np < 0) | (cc_np >= c_limit))
-                    if oob_c.any():
-                        if not warned_qikt_c:
-                            self.logger.warning(
-                                f"[OOB GUARD] QIKT concept IDs out of bounds for embedding size {c_limit}; clamping."
-                            )
-                            warned_qikt_c = True
-                        cc_np = np.where(oob_c, np.clip(cc_np, 0, c_limit - 1), cc_np)
+            for i, (_, n_q, ql, cl, rl) in enumerate(batch_recs):
+                lengths[i] = n_q
+                q_np[i, :n_q] = ql
+                r_np[i, :n_q] = rl
+                for step_idx, cs in enumerate(cl):
+                    n_c = min(len(cs), max_concepts)
+                    c_np[i, step_idx, :n_c] = cs[:n_c]
 
-                cr_np = np.clip(cr_np, 0, 1)
+            if q_limit is not None:
+                oob_q = (q_np < 0) | (q_np >= q_limit)
+                if oob_q.any():
+                    if not warned_qikt_q:
+                        self.logger.warning(
+                            f"[OOB GUARD] QIKT question IDs out of bounds for embedding size {q_limit} "
+                            f"(min={int(q_np.min())}, max={int(q_np.max())}); mapping to fallback {q_fallback}."
+                        )
+                        warned_qikt_q = True
+                    q_np = np.where(oob_q, int(q_fallback if q_fallback is not None else 0), q_np)
 
-                cq = torch.from_numpy(cq_np).to(self.device)
-                cc = torch.from_numpy(cc_np).to(self.device)
-                cr = torch.from_numpy(cr_np).to(self.device)
+            if c_limit is not None:
+                valid_c = c_np != -1
+                oob_c = valid_c & ((c_np < 0) | (c_np >= c_limit))
+                if oob_c.any():
+                    if not warned_qikt_c:
+                        self.logger.warning(
+                            f"[OOB GUARD] QIKT concept IDs out of bounds for embedding size {c_limit}; clamping."
+                        )
+                        warned_qikt_c = True
+                    c_np = np.where(oob_c, np.clip(c_np, 0, c_limit - 1), c_np)
 
-                dcur = {
-                    "qseqs": cq[:, :-1],
-                    "cseqs": cc[:, :-1, :],
-                    "rseqs": cr[:, :-1].float(),
-                    "tseqs": torch.zeros_like(cq[:, :-1]),
-                    "shft_qseqs": cq[:, 1:],
-                    "shft_cseqs": cc[:, 1:, :],
-                    "shft_rseqs": cr[:, 1:].float(),
-                    "shft_tseqs": torch.zeros_like(cq[:, 1:]),
-                    "masks": torch.ones_like(cq[:, :-1], dtype=torch.bool),
-                    "smasks": torch.ones_like(cq[:, :-1], dtype=torch.bool),
-                }
+            r_np = np.clip(r_np, 0, 1)
 
-                with torch.no_grad():
-                    y = model.predict_one_step(dcur)
-                    p = y[:, -1]
+            que_state = None
+            concept_state = None
+            batch_preds_chunks: List[np.ndarray] = []
 
-                all_preds[slots] = p.detach().float().cpu().numpy()
+            # Stream transitions t -> t+1 in chunks of `chunk_len`
+            total_steps = max_len - 1
+            with torch.no_grad():
+                for t0 in range(0, total_steps, chunk_len):
+                    t1 = min(total_steps, t0 + chunk_len)
+                    q_in = torch.from_numpy(q_np[:, t0:t1]).to(self.device)
+                    c_in = torch.from_numpy(c_np[:, t0:t1, :]).to(self.device)
+                    r_in = torch.from_numpy(r_np[:, t0:t1]).to(self.device)
+
+                    q_tgt = torch.from_numpy(q_np[:, t0 + 1 : t1 + 1]).to(self.device)
+                    c_tgt = torch.from_numpy(c_np[:, t0 + 1 : t1 + 1, :]).to(self.device)
+                    # Dummy zeros for target response: emb_qc never reads target r_t (strict anti-leakage)
+                    r_dummy = torch.zeros_like(q_tgt)
+
+                    _, emb_qca_cur, _, _, emb_c_in = net.que_emb(q_in, c_in, r_in)
+                    _, _, emb_qc_shift, _, _ = net.que_emb(q_tgt, c_tgt, r_dummy)
+
+                    que_h, que_state = net.que_lstm_layer(emb_qca_cur, que_state)
+                    que_h = net.dropout_layer(que_h)
+
+                    r_in_f = r_in.float().unsqueeze(-1)
+                    emb_ca_cur = torch.cat(
+                        [emb_c_in * (1.0 - r_in_f), emb_c_in * r_in_f],
+                        dim=-1,
+                    )
+                    concept_h, concept_state = net.concept_lstm_layer(emb_ca_cur, concept_state)
+                    concept_h = net.dropout_layer(concept_h)
+
+                    # Exact O(1)-VRAM equivalent of:
+                    #   (torch.sigmoid(net.out_question_all(que_h)) * F.one_hot(q_tgt, num_q)).sum(-1)
+                    x_qa = que_h
+                    for lin in net.out_question_all.lins:
+                        x_qa = torch.relu(lin(x_qa))
+                    x_qa = net.out_question_all.dropout(x_qa)
+                    w_q = net.out_question_all.out.weight[q_tgt]
+                    b_q = net.out_question_all.out.bias[q_tgt]
+                    y_question_all = torch.sigmoid((x_qa * w_q).sum(-1) + b_q)
+
+                    # Concept-level branches (num_c is small: 57..865)
+                    h_c_next = torch.cat([emb_qc_shift, concept_h], dim=-1)
+                    y_concept_next_raw = torch.sigmoid(net.out_concept_next(h_c_next))
+                    y_concept_all_raw = torch.sigmoid(net.out_concept_all(concept_h))
+                    y_concept_next = net.get_avg_fusion_concepts(y_concept_next_raw, c_tgt)
+                    y_concept_all = net.get_avg_fusion_concepts(y_concept_all_raw, c_tgt)
+
+                    if output_mode == "an_irt":
+                        eps = 1e-8
+                        def _sig_inv(x: torch.Tensor) -> torch.Tensor:
+                            return torch.log(x / (1.0 - x + eps) + eps)
+
+                        y_chunk = torch.sigmoid(
+                            _sig_inv(y_question_all) * output_q_all_lambda
+                            + _sig_inv(y_concept_all) * output_c_all_lambda
+                            + _sig_inv(y_concept_next) * output_c_next_lambda
+                        )
+                    else:
+                        denom = output_q_all_lambda + output_c_all_lambda + output_c_next_lambda
+                        y_chunk = (
+                            y_question_all * output_q_all_lambda
+                            + y_concept_all * output_c_all_lambda
+                            + y_concept_next * output_c_next_lambda
+                        ) / denom
+
+                    batch_preds_chunks.append(y_chunk.detach().float().cpu().numpy())
+
+            batch_preds = np.concatenate(batch_preds_chunks, axis=1)
+            for i, (out_offset, n_q, _, _, _) in enumerate(batch_recs):
+                n_eval = n_q - 1
+                all_preds[out_offset : out_offset + n_eval] = batch_preds[i, :n_eval]
 
         return all_preds
 
