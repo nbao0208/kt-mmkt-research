@@ -117,20 +117,32 @@ def resolve_dataset_paths(
     default_rep = f"outputs/reports/{model_family}/{dataset_key}"
     default_log = f"outputs/logs/{model_family}/{dataset_key}"
 
+    all_known_keys = ("xes3g5m", "eedi", "assist2009", "assist2012", "assist2017")
+
+    def _safe_cfg_path(cfg_val: Optional[str], default_val: str) -> str:
+        if not cfg_val:
+            return default_val
+        low = str(cfg_val).lower()
+        # Reject shared train_cfg paths hardcoded to a different dataset
+        for other_key in all_known_keys:
+            if other_key != dataset_key and other_key in low:
+                return default_val
+        return str(cfg_val)
+
     if checkpoint_dir is not None and checkpoint_dir not in ("outputs/checkpoints", "outputs/checkpoints/"):
         resolved_ckpt = checkpoint_dir
     else:
-        resolved_ckpt = (train_cfg or {}).get("checkpoint_dir") or default_ckpt
+        resolved_ckpt = _safe_cfg_path((train_cfg or {}).get("checkpoint_dir"), default_ckpt)
 
     if output_report_dir is not None and output_report_dir not in ("outputs/reports", "outputs/reports/"):
         resolved_rep = output_report_dir
     else:
-        resolved_rep = (train_cfg or {}).get("output_report_dir") or default_rep
+        resolved_rep = _safe_cfg_path((train_cfg or {}).get("output_report_dir"), default_rep)
 
     if log_dir is not None and log_dir not in ("outputs/logs", "outputs/logs/"):
         resolved_log = log_dir
     else:
-        resolved_log = (train_cfg or {}).get("log_dir") or default_log
+        resolved_log = _safe_cfg_path((train_cfg or {}).get("log_dir"), default_log)
 
     if is_eedi:
         display_name = "Eedi NeurIPS 2020 (Task 3 & 4)"

@@ -1,4 +1,5 @@
-# Training & Optimization Configuration for pyKT Baselines (DKT, DKVMN, SAKT)
+# Training & Optimization Configuration for pyKT Baselines (shared across XES3G5M & ASSISTments)
+# Dataset-isolated checkpoint/report/log paths are resolved dynamically by dataset_router.py
 batch_size: 256
 test_batch_size: 512
 num_workers: 0
@@ -8,9 +9,4 @@ weight_decay: 0.0
 patience: 10
 seed: 42
 device: "auto"
-save_dir: "outputs/checkpoints/pykt_baselines/xes3g5m"
-checkpoint_dir: "outputs/checkpoints/pykt_baselines/xes3g5m"
-log_dir: "outputs/logs/pykt_baselines/xes3g5m"
-report_dir: "outputs/reports/pykt_baselines/xes3g5m"
-output_report_dir: "outputs/reports/pykt_baselines/xes3g5m"
 

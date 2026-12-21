@@ -629,3 +629,21 @@ def test_benchmark_orchestrator_dry_run_and_colab_notebook_validity():
     streamed = buf.getvalue()
     assert "stream_ok_line_1" in streamed and "stream_ok_line_2" in streamed
     assert "[DONE]" in streamed
+
+    # Regression check: shared train_cfg paths for another dataset must never hijack assist2009/2012/2017
+    from src.data.dataset_router import resolve_dataset_paths
+
+    bad_train_cfg = {
+        "checkpoint_dir": "outputs/checkpoints/pykt_baselines/xes3g5m",
+        "output_report_dir": "outputs/reports/pykt_baselines/xes3g5m",
+        "log_dir": "outputs/logs/pykt_baselines/xes3g5m",
+    }
+    for ds_key in ("assist2009", "assist2012", "assist2017", "eedi"):
+        resolved = resolve_dataset_paths(
+            dataset_key=ds_key,
+            train_cfg=bad_train_cfg,
+            model_family="pykt_baselines",
+        )
+        assert resolved["checkpoint_dir"] == f"outputs/checkpoints/pykt_baselines/{ds_key}"
+        assert resolved["output_report_dir"] == f"outputs/reports/pykt_baselines/{ds_key}"
+        assert resolved["log_dir"] == f"outputs/logs/pykt_baselines/{ds_key}"
