@@ -144,6 +144,56 @@ def infer_max_concepts(que_csv_path: str, sample_rows: int = 2000) -> int:
     return max_c
 
 
+def sanitize_pykt_int_csv_columns(
+    csv_path: str,
+    columns: Tuple[str, ...] = ("usetimes", "timestamps"),
+) -> bool:
+    """
+    Normalize float-formatted numeric tokens (e.g. '29000.0' produced by
+    pykt.preprocess.assist2017_preprocess from float `timeTaken`) into integer
+    strings so pyKT's `KTDataset` / `KTQueDataset` (`int(tok)`) do not crash
+    with ValueError. Returns True if the CSV was modified in place.
+    """
+    if not os.path.exists(csv_path):
+        return False
+
+    header_cols = pd.read_csv(csv_path, nrows=0).columns.tolist()
+    target_cols = [c for c in columns if c in header_cols]
+    if not target_cols:
+        return False
+
+    df = pd.read_csv(csv_path, dtype=str)
+    changed = False
+    for col in target_cols:
+        series = df[col]
+        if series.notna().any() and series.dropna().str.contains(".", regex=False).any():
+            def _fix_seq(val: Any) -> Any:
+                if pd.isna(val):
+                    return val
+                s = str(val)
+                if "." not in s:
+                    return s
+                out_toks = []
+                for tok in s.split(","):
+                    if "." in tok:
+                        try:
+                            out_toks.append(str(int(round(float(tok)))))
+                        except ValueError:
+                            out_toks.append(tok)
+                    else:
+                        out_toks.append(tok)
+                return ",".join(out_toks)
+
+            df[col] = series.map(_fix_seq)
+            changed = True
+
+    if changed:
+        tmp_path = csv_path + ".sanitized.tmp"
+        df.to_csv(tmp_path, index=False)
+        os.replace(tmp_path, csv_path)
+    return changed
+
+
 def get_pykt_dataloaders(
     raw_data_dir: str = "data/raw/XES3G5M/kc_level",
     train_valid_file: str = "train_valid_sequences.csv",
@@ -172,6 +222,7 @@ def get_pykt_dataloaders(
             quelevel_dir=quelevel_dir,
             maxlen=maxlen,
         )
+        sanitize_pykt_int_csv_columns(que_csv)
         eff_max_c = int(max_concepts) if max_concepts is not None else infer_max_concepts(que_csv)
         train_ds = KTQueDataset(
             file_path=que_csv,
@@ -193,6 +244,7 @@ def get_pykt_dataloaders(
         seq_path = os.path.join(raw_data_dir, train_valid_file)
         if not os.path.exists(seq_path):
             raise FileNotFoundError(f"Training sequence file not found at: {seq_path}")
+        sanitize_pykt_int_csv_columns(seq_path)
 
         train_ds = KTDataset(
             file_path=seq_path,

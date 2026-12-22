@@ -181,7 +181,7 @@ def _make_synthetic_assist_2017_csv(path: str, n_students: int = 12, seq_len: in
                     "skill": skill_name,
                     "correct": correct,
                     "startTime": start_unix + step * 120,
-                    "timeTaken": 15,
+                    "timeTaken": 15.5,
                     "attemptCount": 1,
                 }
             )
@@ -497,6 +497,18 @@ def test_assistments_preprocessing_split_alignment_and_8_models_eval(tmp_path, d
     num_c = int(meta["num_kcs"])
     num_q = int(meta["num_questions"])
     max_concepts = infer_max_concepts(os.path.join(pykt_dir, "train_valid_sequences_quelevel.csv"))
+
+    if dataset_name == "assist2017":
+        tr_l, va_l = get_pykt_dataloaders(
+            raw_data_dir=pykt_dir,
+            fold=0,
+            batch_size=8,
+            model_name="dkt",
+            num_c=num_c,
+            max_concepts=max_concepts,
+            maxlen=10,
+        )
+        assert len(tr_l) > 0 and len(va_l) > 0
 
     if dataset_name == "assist2009":
         for m_name in SUPPORTED_PYKT_MODELS:

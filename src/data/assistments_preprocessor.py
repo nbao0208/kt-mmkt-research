@@ -585,6 +585,11 @@ def preprocess_assistments_dataset(
         kfold=5,
     )
 
+    from src.data.pykt_dataset import sanitize_pykt_int_csv_columns
+
+    for csv_name in ("train_valid.csv", "train_valid_sequences.csv", "test.csv"):
+        sanitize_pykt_int_csv_columns(str(pykt_dir / csv_name))
+
     que_stats = build_quelevel_csvs_from_kc_level(
         train_valid_csv=pykt_dir / "train_valid.csv",
         test_csv=pykt_dir / "test.csv",
