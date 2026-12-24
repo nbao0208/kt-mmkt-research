@@ -1,0 +1,71 @@
+# Dataset and Multimodal Preprocessing Configuration for FoundationalASSIST
+dataset_name: "foundational_assist"
+raw_data_dir: "data/raw/FoundationalASSIST/Data"
+data_dir: "data/processed/FoundationalASSIST"
+features_dir: "data/features/FoundationalASSIST"
+splits_dir: "data/splits/FoundationalASSIST"
+pykt_dir: "data/processed/FoundationalASSIST/pykt"
+
+# Canonical Index Spaces (after deduplicating id, removing NaN discrete_score & null end_time)
+num_questions: 3359
+num_kcs: 163
+num_domains: 10
+max_leaf_kcs: 3
+
+# Sequence and Windowing Parameters (pyKT Compliant)
+max_seq_len: 200
+test_stride: 100
+p_drop: 0.15
+seed: 42
+dev_ratio: 0.80
+num_folds: 5
+
+# Multimodal Token and Spatial Patch Budgets
+max_token_len_q: 128
+max_token_len_s: 160
+num_patches: 49
+target_image_size: 224
+
+# Frozen Pretrained Backbones
+text:
+  model_name: "roberta-base"
+  d_raw: 768
+
+vision:
+  model_name: "openai/clip-vit-base-patch16"
+  d_raw: 768
+
+# Multi-Host Image Recovery Configuration (Step 3)
+image_recovery:
+  max_workers: 8
+  timeout_seconds: 15
+  max_retries: 2
+  min_dim: 16
+  max_dim: 8192
+  min_pixel_std: 1.0
+
+# Ollama VRAM-Tiered Solution Recovery Configuration (Step 4 on Colab L4/A100)
+ollama:
+  ollama_url: "http://127.0.0.1:11434/api/generate"
+  num_parallel: 4
+  timeout_seconds: 180
+  backup_every: 200
+  vlm_model_a100_80g: "qwen2.5vl:7b"
+  llm_model_a100_80g: "qwen2.5:32b"
+  vlm_model_l4: "qwen2.5vl:7b"
+  llm_model_l4: "qwen2.5:14b"
+  vlm_model_t4: "qwen2.5vl:3b"
+  llm_model_t4: "qwen2.5:7b"
+
+# 3-Tier Hierarchical Empirical Bayes CTT Parameters (Global -> 10 CCSS Domains -> 163 KCs)
+ctt:
+  kappa: 10.0
+  m_kc: 10.0
+  m_item: 1.0
+
+# Temporal Dynamics & Context Parameters
+temporal:
+  max_lag_seconds: 10000000.0
+  log_max_lag: 16.11809565
+  cold_start_thresh: 10
+  frequent_thresh: 100

@@ -45,6 +45,7 @@ from src.utils.logger import get_logger
 ALL_DATASETS: Tuple[str, ...] = (
     "xes3g5m",
     "eedi",
+    "foundational_assist",
     "assist2009",
     "assist2012",
     "assist2017",
@@ -56,6 +57,7 @@ ALL_MODELS: Tuple[str, ...] = (PROPOSED_MODEL,) + tuple(SUPPORTED_PYKT_MODELS)
 DATASET_DISPLAY_NAMES: Dict[str, str] = {
     "xes3g5m": "XES3G5M",
     "eedi": "Eedi (Task 3&4)",
+    "foundational_assist": "FoundationalASSIST",
     "assist2009": "ASSISTments 2009",
     "assist2012": "ASSISTments 2012",
     "assist2017": "ASSISTments 2017Chall",
@@ -64,6 +66,7 @@ DATASET_DISPLAY_NAMES: Dict[str, str] = {
 DATASET_PYKT_CFG_MAP: Dict[str, str] = {
     "xes3g5m": "configs/dataset/xes3g5m_pykt.yaml",
     "eedi": "configs/dataset/eedi_pykt.yaml",
+    "foundational_assist": "configs/dataset/foundational_assist_pykt.yaml",
     "assist2009": "configs/dataset/assist2009_pykt.yaml",
     "assist2012": "configs/dataset/assist2012_pykt.yaml",
     "assist2017": "configs/dataset/assist2017_pykt.yaml",
@@ -173,6 +176,17 @@ def check_dataset_ready(dataset_key: str) -> Tuple[bool, str]:
         )
         acd_ok = all(os.path.exists(p) for p in acd_reqs)
         pykt_req = "data/processed/Eedi/pykt_kc_level/train_valid_sequences.csv"
+        pykt_ok = os.path.exists(pykt_req)
+        return acd_ok and pykt_ok, f"acd_v3={acd_ok}, pykt={pykt_ok}"
+    if dataset_key == "foundational_assist":
+        acd_reqs = (
+            "data/processed/FoundationalASSIST/static_item_bank.pt",
+            "data/processed/FoundationalASSIST/acd_v3_aux_metadata.pt",
+            "data/processed/FoundationalASSIST/sequences_fold_0.pt",
+            "data/processed/FoundationalASSIST/sequences_test.pt",
+        )
+        acd_ok = all(os.path.exists(p) for p in acd_reqs)
+        pykt_req = "data/processed/FoundationalASSIST/pykt/train_valid_sequences.csv"
         pykt_ok = os.path.exists(pykt_req)
         return acd_ok and pykt_ok, f"acd_v3={acd_ok}, pykt={pykt_ok}"
     if dataset_key in {"assist2009", "assist2012", "assist2017"}:

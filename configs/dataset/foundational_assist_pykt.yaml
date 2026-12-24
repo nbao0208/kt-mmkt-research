@@ -1,0 +1,20 @@
+# pyKT-Aligned Dataset Configuration for FoundationalASSIST (80/20 Student-Disjoint Split + 5-Fold CV)
+dataset_name: "foundational_assist"
+display_name: "FoundationalASSIST"
+
+raw_data_dir: "data/processed/FoundationalASSIST/pykt"
+raw_root_dir: "data/processed/FoundationalASSIST/pykt"
+data_dir: "data/processed/FoundationalASSIST"
+processed_dir: "data/processed/FoundationalASSIST"
+
+train_valid_file: "train_valid_sequences.csv"
+test_file: "test.csv"
+quelevel_train_file: "train_valid_sequences_quelevel.csv"
+quelevel_test_file: "test_quelevel.csv"
+
+num_q: 3359
+num_c: 163
+max_concepts: 3
+max_seq_len: 200
+test_stride: 100
+seed: 42

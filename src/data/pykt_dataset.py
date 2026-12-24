@@ -453,6 +453,60 @@ def load_stratification_metadata(
             "strata_masks": strata_masks,
         }
 
+    if ds_key == "foundational_assist":
+        proc_dir = processed_dir or "data/processed/FoundationalASSIST"
+        resolved_test_csv = test_csv_path or os.path.join(raw_data_dir, "test.csv")
+        if not os.path.exists(resolved_test_csv):
+            resolved_test_csv = os.path.join(proc_dir, "pykt", "test.csv")
+        if test_grouped_students is None:
+            test_grouped_students = load_test_grouped_data(
+                resolved_test_csv, expected_eval_count=expected_eval_count
+            )
+
+        tv_orig_csv = os.path.join(raw_data_dir, "train_valid.csv")
+        tv_seq_csv = train_valid_csv_path or os.path.join(raw_data_dir, "train_valid_sequences.csv")
+        if os.path.exists(tv_orig_csv):
+            train_counts = _count_train_questions_from_csv(tv_orig_csv)
+        elif os.path.exists(tv_seq_csv):
+            train_counts = _count_train_questions_from_csv(tv_seq_csv)
+        else:
+            train_counts = {}
+
+        targets_list = []
+        q_ids_list = []
+        remedial_mask_list = []
+        student_idx_list = []
+        for s_idx, s in enumerate(test_grouped_students):
+            all_q = s["all_questions"]
+            for t in range(1, len(all_q)):
+                targets_list.append(int(all_q[t]["response"]))
+                q_ids_list.append(int(all_q[t]["q_id"]))
+                remedial_mask_list.append(int(all_q[t - 1]["response"]) == 0)
+                student_idx_list.append(s_idx)
+
+        n_eval = len(targets_list)
+        strata_path = os.path.join(proc_dir, "test_strata_masks.pt")
+        strata_masks: Optional[Dict[str, np.ndarray]] = None
+        m_img_q_arr = np.zeros(n_eval, dtype=np.float32)
+        if os.path.exists(strata_path):
+            raw_strata = torch.load(strata_path, map_location="cpu", weights_only=False)
+            strata_masks = {k: v.numpy().astype(bool) for k, v in raw_strata.items()}
+            if "img_recovered" in strata_masks and len(strata_masks["img_recovered"]) == n_eval:
+                m_img_q_arr = strata_masks["img_recovered"].astype(np.float32)
+
+        out = {
+            "targets": np.asarray(targets_list, dtype=np.int64),
+            "q_ids": np.asarray(q_ids_list, dtype=np.int64),
+            "m_img_q": m_img_q_arr,
+            "prev_m_img_s": np.zeros(n_eval, dtype=np.float32),
+            "remedial_mask": np.asarray(remedial_mask_list, dtype=bool),
+            "student_index": np.asarray(student_idx_list, dtype=np.int64),
+            "train_question_counts": train_counts,
+        }
+        if strata_masks is not None:
+            out["strata_masks"] = strata_masks
+        return out
+
     if ds_key in ("assist2009", "assist2012", "assist2017"):
         resolved_test_csv = test_csv_path or os.path.join(raw_data_dir, "test.csv")
         if test_grouped_students is None:

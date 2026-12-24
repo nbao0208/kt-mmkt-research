@@ -46,6 +46,7 @@ from src.utils.seed import set_seed
 DATASET_CONFIG_MAP = {
     "xes3g5m": "configs/dataset/xes3g5m.yaml",
     "eedi": "configs/dataset/eedi_task34.yaml",
+    "foundational_assist": "configs/dataset/foundational_assist.yaml",
     "assist2009": "configs/dataset/assist2009_pykt.yaml",
     "assist2012": "configs/dataset/assist2012_pykt.yaml",
     "assist2017": "configs/dataset/assist2017_pykt.yaml",
@@ -54,13 +55,13 @@ DATASET_CONFIG_MAP = {
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="5-Fold CV runner for ACD-MMKTv3.2 without epsilon_q across all 5 datasets."
+        description="5-Fold CV runner for ACD-MMKTv3.2 without epsilon_q across all 6 datasets."
     )
     parser.add_argument(
         "--dataset",
         type=str,
         required=True,
-        choices=["xes3g5m", "eedi", "assist2009", "assist2012", "assist2017"],
+        choices=["xes3g5m", "eedi", "foundational_assist", "assist2009", "assist2012", "assist2017"],
         help="Target dataset key.",
     )
     parser.add_argument("--config-model", type=str, default="configs/model/acd_mmkt_v3_2_no_eps.yaml")
@@ -180,7 +181,7 @@ def run_fold(
     seed = int(args.seed) if args.seed is not None else int(train_cfg.get("seed", 42))
     set_seed(seed)
 
-    is_multimodal = dataset_key in ("xes3g5m", "eedi")
+    is_multimodal = dataset_key in ("xes3g5m", "eedi", "foundational_assist")
     stage1_epochs = (
         int(args.stage1_epochs)
         if args.stage1_epochs is not None

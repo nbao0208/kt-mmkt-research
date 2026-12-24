@@ -35,6 +35,7 @@ from src.utils.logger import get_logger
 DATASET_PYKT_CFG_MAP = {
     "xes3g5m": "configs/dataset/xes3g5m_pykt.yaml",
     "eedi": "configs/dataset/eedi_pykt.yaml",
+    "foundational_assist": "configs/dataset/foundational_assist_pykt.yaml",
     "assist2009": "configs/dataset/assist2009_pykt.yaml",
     "assist2012": "configs/dataset/assist2012_pykt.yaml",
     "assist2017": "configs/dataset/assist2017_pykt.yaml",
@@ -47,7 +48,7 @@ def parse_args():
         "--dataset",
         type=str,
         default=None,
-        choices=["xes3g5m", "eedi", "assist2009", "assist2012", "assist2017"],
+        choices=["xes3g5m", "eedi", "foundational_assist", "assist2009", "assist2012", "assist2017"],
         help="Target dataset shortcut.",
     )
     parser.add_argument(

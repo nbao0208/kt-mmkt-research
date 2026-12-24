@@ -38,6 +38,7 @@ from src.utils.logger import get_logger
 DATASET_PYKT_CFG_MAP = {
     "xes3g5m": "configs/dataset/xes3g5m_pykt.yaml",
     "eedi": "configs/dataset/eedi_pykt.yaml",
+    "foundational_assist": "configs/dataset/foundational_assist_pykt.yaml",
     "assist2009": "configs/dataset/assist2009_pykt.yaml",
     "assist2012": "configs/dataset/assist2012_pykt.yaml",
     "assist2017": "configs/dataset/assist2017_pykt.yaml",
@@ -50,8 +51,8 @@ def parse_args():
         "--dataset",
         type=str,
         default=None,
-        choices=["xes3g5m", "eedi", "assist2009", "assist2012", "assist2017"],
-        help="Target dataset shortcut ('xes3g5m', 'eedi', 'assist2009', 'assist2012', or 'assist2017').",
+        choices=["xes3g5m", "eedi", "foundational_assist", "assist2009", "assist2012", "assist2017"],
+        help="Target dataset shortcut.",
     )
     parser.add_argument(
         "--test_split",
@@ -698,6 +699,17 @@ def main():
         test_csv_path = os.path.join(raw_data_dir, test_filename)
         processed_dir = dataset_cfg.get("processed_dir", paths["data_dir"])
         expected_eval = dataset_cfg.get("expected_eval_counts", {}).get(args.test_split)
+        train_valid_csv_path = os.path.join(
+            raw_data_dir, dataset_cfg.get("train_valid_file", "train_valid_sequences.csv")
+        )
+    elif dataset_key == "foundational_assist":
+        raw_data_dir = dataset_cfg.get("raw_data_dir", "data/processed/FoundationalASSIST/pykt")
+        test_csv_path = dataset_cfg.get(
+            "test_csv_path",
+            os.path.join(raw_data_dir, dataset_cfg.get("test_file", "test.csv")),
+        )
+        processed_dir = dataset_cfg.get("processed_dir", "data/processed/FoundationalASSIST")
+        expected_eval = dataset_cfg.get("expected_eval_count", None)
         train_valid_csv_path = os.path.join(
             raw_data_dir, dataset_cfg.get("train_valid_file", "train_valid_sequences.csv")
         )

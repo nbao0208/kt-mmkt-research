@@ -68,6 +68,13 @@ class PyKTEvaluator:
                     self.processed_dir, "pykt_kc_level", f"test_{self.test_split}.csv"
                 )
             self.test_csv_path = test_csv_path or default_test_csv
+        elif self.dataset_key == "foundational_assist":
+            self.processed_dir = processed_dir or "data/processed/FoundationalASSIST"
+            self.expected_eval_count = int(expected_eval_count) if expected_eval_count is not None else None
+            default_test_csv = os.path.join(raw_data_dir, "test.csv")
+            if not os.path.exists(default_test_csv):
+                default_test_csv = "data/processed/FoundationalASSIST/pykt/test.csv"
+            self.test_csv_path = test_csv_path or default_test_csv
         elif self.dataset_key in ("assist2009", "assist2012", "assist2017"):
             self.processed_dir = processed_dir or f"data/processed/{self.dataset_key}/acd_v3"
             self.expected_eval_count = int(expected_eval_count) if expected_eval_count is not None else None

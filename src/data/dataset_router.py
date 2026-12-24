@@ -17,6 +17,10 @@ from src.data.assistments_dataset import (
     load_assistments_static_item_bank,
 )
 from src.data.eedi_dataset import get_eedi_dataloaders, load_eedi_static_item_bank
+from src.data.foundational_assist_dataset import (
+    get_foundational_assist_dataloaders,
+    load_foundational_assist_static_item_bank,
+)
 from src.data.xes3g5m_dataset import get_xes3g5m_dataloaders, load_static_item_bank_optimized
 
 
@@ -33,8 +37,8 @@ def resolve_dataset_key(
     data_dir: Optional[str] = None,
 ) -> str:
     """
-    Determine canonical dataset key ('xes3g5m', 'eedi', 'assist2009', 'assist2012', or 'assist2017')
-    from CLI flag, dataset config, or path.
+    Determine canonical dataset key ('xes3g5m', 'eedi', 'foundational_assist',
+    'assist2009', 'assist2012', or 'assist2017') from CLI flag, dataset config, or path.
     """
     if dataset_arg:
         arg_low = dataset_arg.strip().lower()
@@ -42,6 +46,8 @@ def resolve_dataset_key(
             return "eedi"
         if arg_low.startswith("xes"):
             return "xes3g5m"
+        if "foundational" in arg_low or arg_low == "fassist":
+            return "foundational_assist"
         if "2009" in arg_low or arg_low == "assist09":
             return "assist2009"
         if "2012" in arg_low or arg_low == "assist12":
@@ -54,6 +60,8 @@ def resolve_dataset_key(
         name = str(dataset_cfg.get("dataset_name", "")).strip().lower()
         if name.startswith("eedi"):
             return "eedi"
+        if "foundational" in name or name == "fassist":
+            return "foundational_assist"
         if "2009" in name:
             return "assist2009"
         if "2012" in name:
@@ -63,6 +71,8 @@ def resolve_dataset_key(
         cfg_dir = str(dataset_cfg.get("data_dir", "")).strip().lower()
         if "eedi" in cfg_dir:
             return "eedi"
+        if "foundational" in cfg_dir:
+            return "foundational_assist"
         if "assist2009" in cfg_dir or "assistments2009" in cfg_dir:
             return "assist2009"
         if "assist2012" in cfg_dir or "assistments2012" in cfg_dir:
@@ -74,6 +84,8 @@ def resolve_dataset_key(
         d_low = str(data_dir).strip().lower()
         if "eedi" in d_low:
             return "eedi"
+        if "foundational" in d_low:
+            return "foundational_assist"
         if "assist2009" in d_low or "assistments2009" in d_low:
             return "assist2009"
         if "assist2012" in d_low or "assistments2012" in d_low:
@@ -98,9 +110,12 @@ def resolve_dataset_paths(
     Organizes outputs under outputs/{checkpoints,reports,logs}/<model_family>/<dataset_key>/.
     """
     is_eedi = dataset_key == "eedi"
+    is_fa = dataset_key == "foundational_assist"
     is_assist = dataset_key in ASSISTMENTS_DISPLAY_NAMES
     if is_eedi:
         default_data_dir = "data/processed/Eedi"
+    elif is_fa:
+        default_data_dir = "data/processed/FoundationalASSIST"
     elif is_assist:
         default_data_dir = f"data/processed/{dataset_key}/acd_v3"
     else:
@@ -117,7 +132,7 @@ def resolve_dataset_paths(
     default_rep = f"outputs/reports/{model_family}/{dataset_key}"
     default_log = f"outputs/logs/{model_family}/{dataset_key}"
 
-    all_known_keys = ("xes3g5m", "eedi", "assist2009", "assist2012", "assist2017")
+    all_known_keys = ("xes3g5m", "eedi", "foundational_assist", "assist2009", "assist2012", "assist2017")
 
     def _safe_cfg_path(cfg_val: Optional[str], default_val: str) -> str:
         if not cfg_val:
@@ -146,6 +161,8 @@ def resolve_dataset_paths(
 
     if is_eedi:
         display_name = "Eedi NeurIPS 2020 (Task 3 & 4)"
+    elif is_fa:
+        display_name = "FoundationalASSIST"
     elif is_assist:
         display_name = ASSISTMENTS_DISPLAY_NAMES[dataset_key]
     else:
@@ -168,6 +185,8 @@ def load_static_item_bank_for_dataset(
     """Load Tier 1 static item bank using the dataset-appropriate loader."""
     if dataset_key == "eedi":
         return load_eedi_static_item_bank(data_dir, model_type=model_type)
+    if dataset_key == "foundational_assist":
+        return load_foundational_assist_static_item_bank(data_dir, model_type=model_type)
     if dataset_key in ASSISTMENTS_DISPLAY_NAMES:
         return load_assistments_static_item_bank(data_dir, model_type=model_type)
     return load_static_item_bank_optimized(data_dir, model_type=model_type)
@@ -197,6 +216,17 @@ def get_dataloaders_for_dataset(
             test_stride=test_stride,
             num_workers=num_workers,
             test_split=test_split,
+        )
+    if dataset_key == "foundational_assist":
+        return get_foundational_assist_dataloaders(
+            data_dir=data_dir,
+            val_fold=val_fold,
+            model_type=model_type,
+            batch_size=batch_size,
+            test_batch_size=test_batch_size,
+            p_drop=p_drop,
+            test_stride=test_stride,
+            num_workers=num_workers,
         )
     if dataset_key in ASSISTMENTS_DISPLAY_NAMES:
         return get_assistments_dataloaders(
